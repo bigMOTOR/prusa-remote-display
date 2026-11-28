@@ -66,11 +66,13 @@ bool subject_presentation_owns_panel(const AppState& state) {
     // panel lit for them. An acknowledgement drawn over an unresolved condition would replace
     // something a person still has to see.
     return resolve_presentation_layer(state) == PresentationLayer::SubjectPresentation &&
-           state.subject_condition == SubjectCondition::None;
+           (state.subject_condition == SubjectCondition::None ||
+            state.demo_return == DemoReturnPhase::Unavailable);
 }
 
 bool initial_acquisition_in_progress(const AppState& state) {
     if (!subject_presentation_owns_panel(state) || state.printer.ever_observed ||
+        state.demo_return == DemoReturnPhase::Unavailable ||
         state.printer_connection.consecutive_failures != 0 ||
         state.subject != SubjectState::AcquiringState) {
         return false;
@@ -382,6 +384,11 @@ std::string_view log_label(const PresentationLayer layer) {
 
 Presentation project(const AppState& state) {
     Presentation view;
+    if (state.demo_return == DemoReturnPhase::Waiting) {
+        view.layer = PresentationLayer::SubjectPresentation;
+        view.returning_to_printer = true;
+        return view;
+    }
 
     view.layer = resolve_presentation_layer(state);
 
@@ -480,7 +487,7 @@ bool operator==(const Presentation& lhs, const Presentation& rhs) {
         lhs.boot_phase != rhs.boot_phase || lhs.provisioning != rhs.provisioning ||
         lhs.setup_failure != rhs.setup_failure || lhs.access_condition != rhs.access_condition ||
         lhs.modal_surface != rhs.modal_surface || lhs.ready_withheld != rhs.ready_withheld ||
-        lhs.user_demo != rhs.user_demo) {
+        lhs.user_demo != rhs.user_demo || lhs.returning_to_printer != rhs.returning_to_printer) {
         return false;
     }
 

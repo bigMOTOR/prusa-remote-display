@@ -91,6 +91,17 @@ bool g_ack_running = false;
 bool g_panel_visible = false;
 app_model::LossOriginForm g_ack_origin = app_model::LossOriginForm::Ready;
 std::optional<scene::FormPosition> g_ack_start{};
+bool g_ack_show_copy_immediately = false;
+
+bool paint_loss_phase(const std::uint32_t elapsed) {
+    auto phase = g_ack_start ? scene::phase_from_position(g_ack_origin, *g_ack_start, elapsed)
+                             : scene::phase_at(g_ack_origin, elapsed);
+    if (g_ack_show_copy_immediately) {
+        phase.copy_alpha = theme::opacity(theme::Opacity::Full);
+    }
+    g_observation_lost.apply(phase);
+    return phase.settled;
+}
 
 // THE OUTGOING TAIL — Candidate D's accepted retirement, and renderer-owned residue only.
 //
@@ -105,10 +116,6 @@ std::optional<scene::FormPosition> g_ack_start{};
 std::uint32_t g_ack_tail_started_ms = 0;
 bool g_ack_tailing = false;
 
-// Draws the entry's very first frame — used while the clock is armed but the panel is not yet
-// visible, so that the composition already on the panel IS frame zero when the light arrives.
-void draw_first_entry_frame();
-
 // Clears the composition and every piece of its bookkeeping. The one place the overlay goes away.
 void hide_acknowledgement() {
     g_ack_generation = 0;
@@ -116,12 +123,8 @@ void hide_acknowledgement() {
     g_ack_tailing = false;
     g_entry.clear();
     g_ack_start.reset();
+    g_ack_show_copy_immediately = false;
     g_observation_lost.hide();
-}
-
-void draw_first_entry_frame() {
-    g_observation_lost.apply(g_ack_start ? scene::phase_from_position(g_ack_origin, *g_ack_start, 0)
-                                         : scene::phase_at(g_ack_origin, 0));
 }
 
 app_model::Presentation g_applied{};
@@ -163,9 +166,9 @@ void annotate([[maybe_unused]] const app_model::Presentation* const presentation
 // rather than "hide the old, show the new" so that two scenes can never both be
 // visible — including after a build failure, where the old scene's pointer might be
 // the only valid one.
-void show_only(const Scene scene) {
+void show_only(const Scene scene, const bool demo_to_setup = false) {
     g_operational.set_visible(scene == Scene::Operational);
-    g_provisioning.set_visible(scene == Scene::Provisioning);
+    g_provisioning.set_visible(scene == Scene::Provisioning, demo_to_setup);
     g_factory_reset.set_visible(scene == Scene::FactoryReset);
     g_firmware_update.set_visible(scene == Scene::FirmwareUpdate);
     g_access.set_visible(scene == Scene::Access);
@@ -326,7 +329,12 @@ void apply(const app_model::Presentation& presentation) {
 
     if (delta.scene || !g_has_applied) {
         ++g_report.scene_changes;
-        show_only(selected);
+        const bool demo_to_setup =
+            marker_was_visible && selected == Scene::Provisioning &&
+            presentation.provisioning == app_model::ProvisioningPhase::SetupActive &&
+            presentation.device_fault == app_model::DeviceFaultReason::None &&
+            !presentation.update_notice && presentation.ota_phase != app_model::OtaPhase::Failed;
+        show_only(selected, demo_to_setup);
         g_scene = selected;
         g_report.scene = log_label(selected);
 
@@ -339,7 +347,12 @@ void apply(const app_model::Presentation& presentation) {
     if (selected == Scene::Operational) {
         ++g_report.operational;
         annotate(nullptr);
-        if (g_observation_lost.visible()) {
+        if (g_applied.returning_to_printer) {
+            // The cue has no operational geometry. Start with the family's neutral form
+            // and the new truthful copy, without resurfacing hidden demo geometry.
+            g_operational.resume_from_form(
+                {scene::kEnergyReady, 0, theme::opacity(theme::Opacity::Full)});
+        } else if (g_observation_lost.visible()) {
             const auto& painted = g_observation_lost.painted_phase();
             g_operational.resume_from_form(
                 {painted.energy, painted.offset_y, painted.form_opacity});
@@ -406,6 +419,8 @@ void apply(const app_model::Presentation& presentation) {
                               ? std::nullopt
                               : departing_form;
             g_ack_running = true;
+            g_ack_show_copy_immediately =
+                g_has_applied && (g_applied.user_demo || g_applied.returning_to_printer);
 
             // ⛔ ARMED, NOT STARTED. The model may have published this while the panel is still
             // dark; stamping a start here is what would let the whole entry run behind a backlight
@@ -503,24 +518,20 @@ bool step_acknowledgement() {
     // the first frame of the motion. Returning true keeps the loop at its ramp cadence, so the
     // brightness this iteration applied is noticed within a frame rather than at the idle wait.
     if (!g_entry.advance(g_panel_visible, lv_tick_get())) {
-        draw_first_entry_frame();
+        (void)paint_loss_phase(0);
         return true;
     }
 
     // lv_tick_elaps() rather than a subtraction: LVGL's tick is a 32-bit millisecond counter that
     // wraps after ~49 days, and this is the function that accounts for the wrap.
     const auto elapsed = lv_tick_elaps(g_entry.start_ms);
-    const scene::UnavailablePhase phase =
-        g_ack_start ? scene::phase_from_position(g_ack_origin, *g_ack_start, elapsed)
-                    : scene::phase_at(g_ack_origin, elapsed);
-
-    g_observation_lost.apply(phase);
+    const bool settled = paint_loss_phase(elapsed);
 
     // ⛔ SETTLED MEANS THE TICK STOPS, and this return value is the whole reason the law reports it.
     // The composition stays on the panel — the acknowledgement is not over — but nothing about it
     // will change again without a new generation, so the loop returns to its ordinary wait. There
     // is no pulse, no loop and no ambient animation to keep alive (UIAD 001 §3, §9).
-    if (phase.settled) {
+    if (settled) {
         g_ack_running = false;
         return scene_running;
     }

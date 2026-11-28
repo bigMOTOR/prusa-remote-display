@@ -132,11 +132,9 @@ class DisplaySettingsFlow {
             !conditions.exclusive.configuration_in_flight && !conditions.wifi_validated &&
             !conditions.rollback_pending && !conditions.submission_waiting;
         if (leave_setup) {
-            port.age_observation(now);
             demo_.stop();
             port.teardown_setup();
-            port.dispatch(
-                app_model::Event::provisioning_phase(now, app_model::ProvisioningPhase::Inactive));
+            port.dispatch(app_model::Event::demo_monitoring_resumed(now));
         } else {
             demo_.stop();
             port.present(app_model::project(state), state.revision);

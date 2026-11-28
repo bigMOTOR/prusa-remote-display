@@ -575,6 +575,7 @@ void ProvisioningScene::layout_session(const bool recovery) {
 void ProvisioningScene::draw_statement(const text::TextId title, const text::TextId message,
                                        const text::MessageTone tone,
                                        const std::string_view subject) {
+    show_setup_title_at_entry_ = false;
     // ⛔ A DIFFERENT STATEMENT IS A CHANGE, NOT A CONTINUATION — root finding R4, 2026-09-12. The
     // first version armed the clock only when the scene was not already showing a statement, so a
     // settled recovery statement displaced by a device fault — reachable, since §12.1 outranks
@@ -819,6 +820,9 @@ void ProvisioningScene::apply(const app_model::Presentation& presentation) {
     }
 
     const app_model::ProvisioningPhase phase = presentation.provisioning;
+    if (phase != app_model::ProvisioningPhase::SetupActive) {
+        show_setup_title_at_entry_ = false;
+    }
     const bool failed = phase == app_model::ProvisioningPhase::SetupFailed;
     const bool offering_network = phase == app_model::ProvisioningPhase::SetupActive ||
                                   phase == app_model::ProvisioningPhase::ValidatingConfiguration ||
@@ -1021,7 +1025,8 @@ void ProvisioningScene::clear_session() {
     apply_qr();
 }
 
-void ProvisioningScene::set_visible(const bool visible) {
+void ProvisioningScene::set_visible(const bool visible, const bool returning_from_demo) {
+    show_setup_title_at_entry_ = returning_from_demo;
     if (root_ == nullptr) {
         return;
     }
@@ -1091,7 +1096,9 @@ void ProvisioningScene::paint_session(const std::int32_t level) {
     const auto title_level =
         recovery_layout_ ? (phase_running_ ? phase_level_ : theme::opacity(theme::Opacity::Full))
                          : (phase_running_ ? std::min(level, phase_level_) : level);
-    theme::apply_text_level(title_, theme::Opacity::Full, title_level);
+    const auto setup_title_level =
+        show_setup_title_at_entry_ ? theme::opacity(theme::Opacity::Full) : title_level;
+    theme::apply_text_level(title_, theme::Opacity::Full, setup_title_level);
     theme::apply_text_level(action_, theme::Opacity::Full, title_level);
 
     auto exchange_level = session_level;
@@ -1167,6 +1174,7 @@ bool ProvisioningScene::step(const bool panel_visible, const std::uint32_t now) 
         if (panel_visible && elapsed >= theme::kOperationalMotionMs) {
             running_ = false;
             level_ = theme::opacity(theme::Opacity::Full);
+            show_setup_title_at_entry_ = false;
         } else {
             level_ = static_cast<std::int32_t>(
                 std::lround(entry_progress(elapsed) * theme::opacity(theme::Opacity::Full)));

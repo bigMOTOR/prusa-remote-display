@@ -65,7 +65,7 @@ class MessageForm {
 
     // The acquisition composition: §9's 28 px title, the printer outline, no explanation. The
     // text is passed rather than looked up because the accepted dot loop rewrites it in place.
-    void set_acquisition(std::string_view title);
+    void set_acquisition(std::string_view title, bool returning_from_demo = false);
 
     // Replaces the title text without disturbing its role — the dot loop's one permitted write.
     void set_title_text(std::string_view title);
@@ -123,6 +123,7 @@ class MessageForm {
     double painted_mix_{-1};
     std::int32_t level_{-1};
     bool statement_{false};
+    bool immediate_acquisition_title_{false};
 };
 
 } // namespace prd::ui::component

@@ -170,6 +170,10 @@ Scene select(const app_model::Presentation& presentation) {
         return Scene::Operational;
     }
 
+    if (presentation.returning_to_printer) {
+        return Scene::Access;
+    }
+
     // Initial acquisition has no previous subject to misrepresent. Lost observation has its
     // own transient acknowledgement, and must not acquire a persistent Connecting screen.
     if (presentation.subject == app_model::SubjectState::AcquiringState &&

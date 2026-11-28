@@ -414,11 +414,110 @@ int main(int argc, char** argv) {
         tick(0);
         verify_marker(false);
         const auto setup_entry = digest();
+        save(out + "/post-demo-setup-first.rgb565");
+        const auto* setup_title = label_named(lv_screen_active(), "Join this network");
+        require(setup_title != nullptr &&
+                    lv_obj_get_style_text_opa(setup_title, LV_PART_MAIN) == LV_OPA_COVER,
+                "setup return title is visible in the first frame");
         advance_visible(550, false);
         require(digest() != setup_entry, "demo-to-setup has visible production entry motion");
         advance_visible(550, false);
         require(labels().count("PRD-Setup-0123") == 1, "early exit can restore setup");
         save(out + "/post-demo-setup.rgb565");
+
+        auto make_monitor = [] {
+            app_store::Store live;
+            app_model::ConfigurationObservation configuration;
+            configuration.status = app_model::ConfigurationStatus::Valid;
+            configuration.has_printer_configuration = true;
+            (void)live.dispatch(app_model::Event::configuration_observed(at(0), configuration));
+            app_model::NetworkObservation network;
+            network.phase = app_model::NetworkPhase::Connected;
+            (void)live.dispatch(app_model::Event::network_observed(at(0), network));
+            (void)live.dispatch(app_model::Event::boot_phase(at(0), app_model::BootPhase::Ready));
+            (void)live.dispatch(app_model::Event::provisioning_phase(
+                at(0), app_model::ProvisioningPhase::SetupActive));
+            return live;
+        };
+
+        std::uint64_t first_loss_digest = 0;
+        for (const bool delayed_success : {true, false}) {
+            settle(*restarted);
+            auto live = make_monitor();
+            (void)live.dispatch(app_model::Event::demo_monitoring_resumed(at(31000)));
+            ui::controller::apply(app_model::project(live.state()));
+            tick(0);
+            verify_marker(false);
+            auto* title = label_named(lv_screen_active(), "Returning to printer…");
+            require(title != nullptr &&
+                        lv_obj_get_style_text_opa(title, LV_PART_MAIN) == LV_OPA_COVER,
+                    "return cue is readable on the first frame");
+            const auto* face = lv_obj_get_style_text_font(title, LV_PART_MAIN);
+            lv_font_glyph_dsc_t ellipsis{};
+            require(lv_font_get_glyph_dsc(face, &ellipsis, 0x2026U, 0) && ellipsis.box_w > 0 &&
+                        !ellipsis.is_placeholder,
+                    "literal ellipsis is backed by a painted glyph");
+            lv_obj_update_layout(title);
+            lv_point_t text_size{};
+            lv_text_get_size(&text_size, lv_label_get_text(title), face, 0, 0, LV_COORD_MAX,
+                             LV_TEXT_FLAG_NONE);
+            const auto title_width = lv_obj_get_content_width(title);
+            require(text_size.x <= title_width, "return title fits one line");
+            std::printf("demo return title=%ld/%ld px glyph=%u px\n",
+                        static_cast<long>(text_size.x), static_cast<long>(title_width),
+                        static_cast<unsigned>(ellipsis.box_w));
+            require(labels().count("PRD-Setup-0123") == 0 && labels().count("Printing") == 0,
+                    "waiting discloses neither credentials nor readings");
+
+            if (delayed_success) {
+                save(out + "/return-wait-first.rgb565");
+                const auto first = digest();
+                advance_visible(550, false);
+                require(digest() != first, "return cue shares the message entry motion");
+                save(out + "/return-wait-mid.rgb565");
+                (void)live.dispatch(app_model::Event::printer_snapshot(
+                    at(32000), prd::test::printer_snapshot(app_model::PrinterState::Printing, 1)));
+                ui::controller::apply(app_model::project(live.state()));
+                tick(0);
+                verify_marker(false);
+                require(labels().count("Printing") == 1 &&
+                            labels().count("Returning to printer…") == 0,
+                        "first real reading replaces the cue");
+                save(out + "/return-live-first.rgb565");
+            } else {
+                app_model::ConnectionObservation timeout;
+                timeout.phase = app_model::ConnectionPhase::PrinterUnavailable;
+                (void)live.dispatch(app_model::Event::connection_observed(at(35000), timeout));
+                ui::controller::apply(app_model::project(live.state()));
+                tick(0);
+                verify_marker(false);
+                require(labels().count("Printer unavailable") == 1 &&
+                            labels().count("Returning to printer…") == 0,
+                        "genuine failure shows the ordinary unavailable copy immediately");
+                save(out + "/return-unavailable-first.rgb565");
+                first_loss_digest = digest();
+                advance_visible(2000, false);
+                require(digest() != first_loss_digest, "return-to-loss keeps the ordinary motion");
+                save(out + "/return-unavailable-settled.rgb565");
+            }
+        }
+
+        // A stale live form was never shown during the demo, and the synthetic form
+        // must not carry ink across the new loss copy.
+        auto demo_printing = states[2];
+        demo_printing.user_demo = true;
+        settle(demo_printing);
+        verify_marker(true);
+        auto expired_live = make_monitor();
+        (void)expired_live.dispatch(app_model::Event::printer_snapshot(
+            at(1), prd::test::printer_snapshot(app_model::PrinterState::Printing, 1)));
+        (void)expired_live.dispatch(app_model::Event::demo_monitoring_resumed(at(60002)));
+        ui::controller::apply(app_model::project(expired_live.state()));
+        tick(0);
+        verify_marker(false);
+        require(digest() == first_loss_digest,
+                "direct loss and delayed loss begin from the same unobserved form");
+        save(out + "/return-expired-first.rgb565");
 
         settle(*restarted);
         verify_marker(true);

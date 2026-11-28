@@ -485,7 +485,10 @@ TEST(OperationalContentTests, PreparingsSubtitleCannotReturnWithoutAMachineSuppl
         TextId::SetupRetry,
         TextId::SetupScan,
     };
-    EXPECT_EQ(kTextIdCount, kPriorTextCount + kSetupFailureTitles.size())
+    // This cue is drawn by Access during the bounded demo handover.
+    constexpr auto kDemoReturnTitleIndex = kPriorTextCount + kSetupFailureTitles.size();
+    EXPECT_EQ(prd::ui::text::text_id_at(kDemoReturnTitleIndex), TextId::ReturningToPrinter);
+    EXPECT_EQ(kTextIdCount, kDemoReturnTitleIndex + 1)
         << "a catalogue entry was added; if it is a Preparing subtitle, "
            "API Research Report §16.4 has to have been superseded first";
     for (std::size_t index = 0; index < kSetupFailureTitles.size(); ++index) {

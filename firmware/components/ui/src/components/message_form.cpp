@@ -8,6 +8,7 @@
 
 #include "diagnostics/log.hpp"
 #include "diagnostics/tags.hpp"
+#include "fonts/fonts.hpp"
 #include "fonts/motion_fonts.hpp"
 
 namespace prd::ui::component {
@@ -218,6 +219,10 @@ void MessageForm::set_statement(const text::TextId title, const text::TextId exp
     }
 
     statement_ = true;
+    if (immediate_acquisition_title_) {
+        immediate_acquisition_title_ = false;
+        level_ = -1;
+    }
 
     // ⛔ THE FACE IS SET BEFORE THE TEXT AND THE WIDTH IS ALREADY FIXED, so the label wraps against
     // the measure it will actually be drawn at. Setting the text first and the face after measures
@@ -257,17 +262,24 @@ void MessageForm::set_statement(const text::TextId title, const text::TextId exp
     }
 }
 
-void MessageForm::set_acquisition(const std::string_view title) {
+void MessageForm::set_acquisition(const std::string_view title, const bool returning_from_demo) {
     if (title_ == nullptr) {
         return;
     }
 
     statement_ = false;
+    if (immediate_acquisition_title_ != returning_from_demo) {
+        immediate_acquisition_title_ = returning_from_demo;
+        level_ = -1;
+    }
 
     // §9: "Returning to Connecting restores its 28 px title and 16 px secondary identity
     // treatment." Restored through the role rather than by naming a face, so the acquisition
     // endpoint cannot drift from the token table.
     theme::apply_text_style(title_, theme::TextRole::OutcomeTitle, theme::Colour::Primary);
+    if (returning_from_demo) {
+        lv_obj_set_style_text_font(title_, fonts::returning_title(), LV_PART_MAIN);
+    }
     set_label(title_, title);
 
     set_label(explanation_, "");
@@ -366,7 +378,10 @@ void MessageForm::paint(const std::int32_t level) {
     painted_mix_ = mix_;
 
     for (auto* const label : {identity_, title_, explanation_}) {
-        theme::apply_text_level(label, theme::Opacity::Full, level);
+        const auto text_level = label == title_ && immediate_acquisition_title_
+                                    ? theme::opacity(theme::Opacity::Full)
+                                    : level;
+        theme::apply_text_level(label, theme::Opacity::Full, text_level);
     }
 
     // The mark belongs to the warning endpoint alone, and the three secondary strokes to the

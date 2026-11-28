@@ -45,17 +45,23 @@ void AccessScene::set_visible(bool visible) {
 
 void AccessScene::apply(const app_model::Presentation& presentation) {
     auto entry_level = level_ < 0 ? 0 : level_;
-    const bool changed = !applied_ || condition_ != presentation.access_condition;
+    const bool changed = !applied_ || condition_ != presentation.access_condition ||
+                         returning_from_demo_ != presentation.returning_to_printer;
     const bool entering = !applied_;
     condition_ = presentation.access_condition;
+    returning_from_demo_ = presentation.returning_to_printer;
     applied_ = true;
     if (changed) {
         dots_ = 1;
         dots_anchored_ = false;
         switch (condition_) {
         case app_model::AccessCondition::None: {
-            auto title = text::lookup(text::TextId::StateConnecting);
-            form_.set_acquisition(title.substr(0, title.size() - kDotCount + dots_));
+            if (returning_from_demo_) {
+                form_.set_acquisition(text::lookup(text::TextId::ReturningToPrinter), true);
+            } else {
+                const auto title = text::lookup(text::TextId::StateConnecting);
+                form_.set_acquisition(title.substr(0, title.size() - kDotCount + dots_));
+            }
             break;
         }
         case app_model::AccessCondition::AuthenticationRequired:
@@ -115,7 +121,8 @@ void AccessScene::paint(std::int32_t level) {
 }
 
 bool AccessScene::step_dots(bool panel_visible, std::uint32_t now) {
-    if (!visible_ || !panel_visible || condition_ != app_model::AccessCondition::None) {
+    if (!visible_ || !panel_visible || returning_from_demo_ ||
+        condition_ != app_model::AccessCondition::None) {
         dots_anchored_ = false;
         return false;
     }

@@ -35,6 +35,7 @@ namespace prd::ui::fonts {
 // The face for a §4 text role. Never null: an unhandled role returns the body face
 // rather than a null pointer, because a missing font in LVGL is a crash inside the
 // draw path and a wrong-sized label is a visible defect that can be reported.
+[[nodiscard]] const lv_font_t* returning_title();
 [[nodiscard]] const lv_font_t* for_role(theme::TextRole role);
 
 // Result of the start-up tabular-figure check.

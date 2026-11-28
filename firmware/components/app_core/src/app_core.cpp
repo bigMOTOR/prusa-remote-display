@@ -1439,6 +1439,9 @@ void app_task(void* /*argument*/) {
         printer_supervise();
         printer_ingest();
         printer_launch();
+        if (g_store.state().demo_return == app_model::DemoReturnPhase::Waiting) {
+            g_store.age_observation_if_due(platform::monotonic_time());
+        }
 
         // ⬅️ LAST, BECAUSE EVERY STATE THIS ITERATION WILL PRODUCE HAS BEEN PRODUCED BY HERE. The
         // panel is decided from the settled picture rather than from a half-stepped one.
@@ -3775,9 +3778,6 @@ struct DisplaySettingsPort {
     }
     void present(const app_model::Presentation& view, const std::uint32_t revision) const {
         ui::submit(view, revision);
-    }
-    void age_observation(const app_model::Timestamp now) const {
-        g_store.age_observation_if_due(now);
     }
     void teardown_setup() const {
         stop_setup_ap();

@@ -118,6 +118,7 @@ constexpr std::array<Entry, kTextIdCount> kEnglish{{
     {TextId::SetupCheckPrinterAddress, "Check the PrusaLink address."},
     {TextId::SetupRetry, "Try again."},
     {TextId::SetupScan, "Scan the QR code."},
+    {TextId::ReturningToPrinter, "Returning to printer…"},
 }};
 
 // --- Compile-time catalogue integrity --------------------------------------
@@ -173,7 +174,8 @@ constexpr bool catalogue_is_renderable() {
     bool renderable = true;
 
     for (const auto& entry : kEnglish) {
-        renderable = renderable && is_renderable(entry.english);
+        renderable =
+            renderable && is_renderable(entry.english, entry.id == TextId::ReturningToPrinter);
     }
 
     return renderable;

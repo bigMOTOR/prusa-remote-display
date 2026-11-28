@@ -61,6 +61,9 @@ std::string_view log_label(const EventType type) {
     case EventType::ProvisioningPhaseObserved:
         return "provisioning-phase-observed";
 
+    case EventType::DemoMonitoringResumed:
+        return "demo-monitoring-resumed";
+
     case EventType::NetworkObserved:
         return "network-observed";
 
@@ -173,6 +176,10 @@ Event Event::provisioning_phase(const Timestamp moment, const ProvisioningPhase 
     Event event = make(EventType::ProvisioningPhaseObserved, moment);
     event.provisioning = {phase, failure};
     return event;
+}
+
+Event Event::demo_monitoring_resumed(const Timestamp moment) {
+    return make(EventType::DemoMonitoringResumed, moment);
 }
 
 // --- Network lifecycle -----------------------------------------------------

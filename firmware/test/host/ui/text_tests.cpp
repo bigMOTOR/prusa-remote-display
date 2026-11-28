@@ -120,6 +120,7 @@ constexpr std::array<TextId, kTextIdCount> kEveryId{
     TextId::SetupCheckPrinterAddress,
     TextId::SetupRetry,
     TextId::SetupScan,
+    TextId::ReturningToPrinter,
 };
 
 TEST(SetupFailureTextTests, KnownEvidenceSelectsAnActionAndMissingEvidenceKeepsTheExistingTitle) {
@@ -328,7 +329,7 @@ TEST(TextCoverageTests, EveryCatalogueEntryIsRenderableByTheGeneratedFaces) {
     // The subset is printable ASCII plus U+00B0 (tools/generate-fonts.py). An entry
     // outside it would lose characters on the panel with no warning.
     for (const auto id : kEveryId) {
-        EXPECT_TRUE(is_renderable(lookup(id)))
+        EXPECT_TRUE(is_renderable(lookup(id), id == TextId::ReturningToPrinter))
             << "entry '" << lookup(id) << "' uses a codepoint the Inter subset lacks";
     }
 }
@@ -340,6 +341,7 @@ TEST(TextCoverageTests, TheRenderabilityCheckAcceptsTheWholeSupportedSubset) {
     EXPECT_TRUE(is_renderable("~"));
     EXPECT_TRUE(is_renderable("Printing 100% 1:42 -5\xC2\xB0"));
     EXPECT_TRUE(is_renderable(""));
+    EXPECT_TRUE(is_renderable("Returning to printer…", true));
 }
 
 TEST(TextCoverageTests, TheRenderabilityCheckRejectsGlyphsTheSubsetLacks) {
@@ -371,7 +373,7 @@ TEST(SceneTextTests, ThePrintingSceneRequestsItsPercentUnitById) {
 TEST(SceneTextTests, EveryIdThePrintingSceneUsesResolves) {
     for (const auto id : kPrintingTextIds) {
         EXPECT_FALSE(lookup(id).empty());
-        EXPECT_TRUE(is_renderable(lookup(id)));
+        EXPECT_TRUE(is_renderable(lookup(id), id == TextId::ReturningToPrinter));
     }
 }
 

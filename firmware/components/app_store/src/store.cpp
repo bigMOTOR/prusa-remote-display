@@ -17,8 +17,17 @@ app_model::DataFreshness Store::observation_freshness_at(const app_model::Timest
 }
 
 void Store::age_observation_if_due(const app_model::Timestamp now) {
-    if (state_.printer.ever_observed && now > state_.last_event_at &&
-        observation_freshness_at(now) != state_.printer_connection.freshness) {
+    using app_model::DataFreshness;
+    const auto freshness = observation_freshness_at(now);
+    const bool body_boundary =
+        freshness != state_.printer_connection.freshness && state_.printer.ever_observed;
+    const bool demo_return_expired =
+        state_.demo_return == app_model::DemoReturnPhase::Waiting &&
+        (freshness == DataFreshness::Expired ||
+         (!state_.printer.ever_observed &&
+          app_model::classify_freshness(now - state_.demo_return_started_at, policy_.freshness) ==
+              DataFreshness::Expired));
+    if (now > state_.last_event_at && (body_boundary || demo_return_expired)) {
         (void)dispatch(app_model::Event::confidence_aged(now));
     }
 }

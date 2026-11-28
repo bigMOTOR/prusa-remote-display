@@ -51,7 +51,59 @@ const std::array<FaceEntry, theme::kTextRoleCount> kFaces{{
     {theme::TextRole::Metadata, &prd_font_micro_10, "micro_10"},
 }};
 
+// Add U+2026 to this one title face using the existing Inter period ink and advance.
+struct DemoReturnTitle {
+    DemoReturnTitle() {
+        lv_font_glyph_dsc_t descriptor{};
+        (void)lv_font_get_glyph_dsc(&prd_font_outcome_28, &descriptor, '.', 0);
+        const auto& source = *static_cast<const lv_font_fmt_txt_dsc_t*>(prd_font_outcome_28.dsc);
+        const auto& dot = source.glyph_dsc[descriptor.gid.index];
+        const auto* ink = source.glyph_bitmap + dot.bitmap_index;
+        const auto width = static_cast<std::size_t>(2U * descriptor.adv_w + dot.box_w);
+
+        for (std::size_t row = 0; row < dot.box_h; ++row) {
+            for (std::size_t column = 0; column < dot.box_w; ++column) {
+                const auto source_pixel = row * dot.box_w + column;
+                const auto alpha =
+                    (ink[source_pixel / 2U] >> (4U * (1U - source_pixel % 2U))) & 0xFU;
+                for (std::size_t index = 0; index < 3U; ++index) {
+                    const auto pixel = row * width + column + index * descriptor.adv_w;
+                    bitmap.at(pixel / 2U) |=
+                        static_cast<std::uint8_t>(alpha << (4U * (1U - pixel % 2U)));
+                }
+            }
+        }
+
+        glyphs[1] = dot;
+        glyphs[1].bitmap_index = 0;
+        glyphs[1].box_w = static_cast<std::uint8_t>(width);
+        constexpr std::uint32_t kAdvanceMask = (1U << 12U) - 1U;
+        glyphs[1].adv_w = (dot.adv_w * 3U) & kAdvanceMask;
+        data.glyph_bitmap = bitmap.data();
+        data.glyph_dsc = glyphs.data();
+        data.cmaps = &map;
+        data.cmap_num = 1;
+        data.bpp = 4;
+        data.bitmap_format = LV_FONT_FMT_TXT_PLAIN;
+        font = prd_font_outcome_28;
+        font.dsc = &data;
+        font.fallback = &prd_font_outcome_28;
+    }
+
+    static constexpr lv_font_fmt_txt_cmap_t map{
+        0x2026U, 1, 1, nullptr, nullptr, 0, LV_FONT_FMT_TXT_CMAP_FORMAT0_TINY};
+    std::array<std::uint8_t, 64> bitmap{};
+    std::array<lv_font_fmt_txt_glyph_dsc_t, 2> glyphs{};
+    lv_font_fmt_txt_dsc_t data{};
+    lv_font_t font{};
+};
+
 } // namespace
+
+const lv_font_t* returning_title() {
+    static const DemoReturnTitle face;
+    return &face.font;
+}
 
 const lv_font_t* for_role(const theme::TextRole role) {
     for (const auto& entry : kFaces) {

@@ -43,6 +43,7 @@ class AccessScene {
     double icon_target_{0};
     bool icon_running_{false};
     app_model::AccessCondition condition_{app_model::AccessCondition::None};
+    bool returning_from_demo_{false};
     bool visible_{false};
     bool applied_{false};
     bool running_{false};

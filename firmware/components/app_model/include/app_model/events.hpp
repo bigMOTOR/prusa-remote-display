@@ -68,6 +68,7 @@ enum class EventType {
     // --- Setup and configuration lifecycle ---
     ConfigurationObserved,
     ProvisioningPhaseObserved,
+    DemoMonitoringResumed,
 
     // --- Network lifecycle ---
     NetworkObserved,
@@ -470,6 +471,8 @@ struct Event {
                                                       const ConfigurationObservation& observation);
     [[nodiscard]] static Event provisioning_phase(Timestamp moment, ProvisioningPhase phase,
                                                   PrinterValidationFailure failure = {});
+
+    [[nodiscard]] static Event demo_monitoring_resumed(Timestamp moment);
 
     [[nodiscard]] static Event network_observed(Timestamp moment,
                                                 const NetworkObservation& observation);

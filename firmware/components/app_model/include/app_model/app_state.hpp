@@ -126,6 +126,8 @@ struct LossEpisode {
     return next == 0U ? 1U : next;
 }
 
+enum class DemoReturnPhase : std::uint8_t { None, Waiting, Unavailable };
+
 struct AppState {
     // §7.1: increases after every accepted state mutation. Maintained by the
     // reducer; a consumer compares revisions to know whether to re-project.
@@ -158,6 +160,8 @@ struct AppState {
 
     // --- Device-owned flows (UIAD 001 §5, §9, §10) -------------------------
 
+    DemoReturnPhase demo_return{DemoReturnPhase::None};
+    Timestamp demo_return_started_at{};
     ProvisioningPhase provisioning{ProvisioningPhase::Inactive};
     PrinterValidationFailure setup_failure{};
     ModalSurface modal_surface{ModalSurface::None};

@@ -263,6 +263,7 @@ struct Situation {
     DeviceOperation operation{DeviceOperation::None};
     DeviceFaultReason fault{DeviceFaultReason::None};
     BootPhase boot{BootPhase::Starting};
+    bool returning_from_demo{false};
     ProvisioningPhase provisioning{ProvisioningPhase::Inactive};
     AccessCondition access{AccessCondition::None};
     ModalSurface modal{ModalSurface::None};

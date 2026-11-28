@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include "app_model/display_policy.hpp"
 #include "app_store/store.hpp"
 #include "display_settings_flow.hpp"
 #include "ota/first_boot.hpp"
@@ -48,12 +49,19 @@ struct FlowPort {
     }
 
     void boot(const ConfigurationStatus config,
-              const prd::ota::BootImage image = prd::ota::BootImage::Ordinary) {
+              const prd::ota::BootImage image = prd::ota::BootImage::Ordinary,
+              const bool has_printer = true) {
         boot_port.image = image;
         health.begin(boot_port);
         ConfigurationObservation saved;
         saved.status = config;
+        saved.has_printer_configuration = config == ConfigurationStatus::Valid && has_printer;
         dispatch(Event::configuration_observed(1ms, saved));
+        if (saved.has_printer_configuration) {
+            NetworkObservation network;
+            network.phase = NetworkPhase::Connected;
+            dispatch(Event::network_observed(1ms, network));
+        }
         flow.begin(*this, 2ms);
         dispatch(Event::provisioning_phase(3ms, ProvisioningPhase::SetupActive));
         dispatch(Event::boot_phase(4ms, BootPhase::Ready));
@@ -69,6 +77,9 @@ struct FlowPort {
 
     void tick(const std::chrono::milliseconds now) {
         flow.tick(*this, now, static_cast<std::uint32_t>(now.count()));
+        if (model.state().demo_return == DemoReturnPhase::Waiting) {
+            model.age_observation_if_due(now);
+        }
     }
 
     void start_demo() {
@@ -122,9 +133,6 @@ struct FlowPort {
     }
     void note_activity(std::uint32_t) {
         ++activity;
-    }
-    void age_observation(const Timestamp now) {
-        model.age_observation_if_due(now);
     }
     void teardown_setup() {
         open = false;
@@ -180,8 +188,10 @@ TEST(DisplaySettingsFlowTests, ConfiguredExplicitAndTimedExitRestoreTheLiveStore
         port.boot(ConfigurationStatus::Valid);
         port.start_demo();
         ASSERT_TRUE(port.publications.back().demo_running);
+        const auto exit_at = timed ? 31010ms : 21ms;
         port.dispatch(
-            Event::printer_snapshot(11ms, prd::test::printer_snapshot(PrinterState::Printing, 1)));
+            Event::printer_snapshot(timed ? exit_at - 4000ms : 11ms,
+                                    prd::test::printer_snapshot(PrinterState::Printing, 1)));
         EXPECT_EQ(port.frames.back().revision, 0U);
         const auto previous_live_revision = port.model.revision();
 
@@ -189,16 +199,181 @@ TEST(DisplaySettingsFlowTests, ConfiguredExplicitAndTimedExitRestoreTheLiveStore
             port.gesture(ButtonGesture::ShortPress);
             EXPECT_EQ(port.teardowns, 0);
         }
-        port.tick(timed ? 31010ms : 21ms);
+        const auto before_exit = port.frames.size();
+        port.tick(exit_at);
+        ASSERT_EQ(port.frames.size(), before_exit + 1);
         EXPECT_EQ(port.teardowns, 1);
         EXPECT_FALSE(port.open);
         EXPECT_FALSE(port.publications.back().demo_running);
         EXPECT_EQ(port.model.state().provisioning, ProvisioningPhase::Inactive);
         EXPECT_EQ(port.frames.back().view.subject, SubjectState::Printing);
-        EXPECT_EQ(port.frames.back().view.stale_indicator, timed);
+        EXPECT_FALSE(port.frames.back().view.stale_indicator);
+        EXPECT_FALSE(port.frames.back().view.returning_to_printer);
         EXPECT_EQ(port.frames.back().revision, port.model.revision());
         EXPECT_GT(port.frames.back().revision, previous_live_revision);
     }
+}
+
+TEST(DisplaySettingsFlowTests, TimedExitDoesNotPresentAStalePrintingReading) {
+    FlowPort port;
+    port.boot(ConfigurationStatus::Valid);
+    port.start_demo();
+    port.dispatch(
+        Event::printer_snapshot(11ms, prd::test::printer_snapshot(PrinterState::Printing, 1)));
+    ASSERT_TRUE(port.frames.back().view.user_demo);
+
+    const auto before_exit = port.frames.size();
+    port.tick(31010ms);
+
+    ASSERT_EQ(port.frames.size(), before_exit + 1);
+    const auto waiting = port.frames.back().view;
+    EXPECT_FALSE(waiting.user_demo);
+    EXPECT_FALSE(waiting.stale_indicator);
+    EXPECT_FALSE(waiting.progress.known);
+    EXPECT_FALSE(waiting.show_operational_form);
+    EXPECT_TRUE(waiting.returning_to_printer);
+    EXPECT_TRUE(display_policy::holds_awake(port.state()));
+
+    ConnectionObservation version;
+    version.phase = ConnectionPhase::Connected;
+    port.dispatch(Event::connection_observed(31500ms, version));
+    EXPECT_EQ(port.frames.back().view, waiting);
+
+    port.dispatch(
+        Event::printer_snapshot(32000ms, prd::test::printer_snapshot(PrinterState::Paused, 2)));
+    EXPECT_FALSE(port.frames.back().view.returning_to_printer);
+    EXPECT_EQ(port.frames.back().view.subject, SubjectState::Paused);
+    EXPECT_EQ(port.frames.back().revision, port.model.revision());
+}
+
+TEST(DisplaySettingsFlowTests, AgedBodyUsesTheExistingLossBoundaryAndRetirement) {
+    FlowPort port;
+    port.boot(ConfigurationStatus::Valid);
+    port.start_demo();
+    port.dispatch(
+        Event::printer_snapshot(11ms, prd::test::printer_snapshot(PrinterState::Printing, 1)));
+    port.tick(31010ms);
+    ASSERT_TRUE(port.frames.back().view.returning_to_printer);
+
+    ConnectionObservation timeout;
+    timeout.phase = ConnectionPhase::PrinterUnavailable;
+    port.dispatch(Event::connection_observed(35010ms, timeout));
+    EXPECT_TRUE(port.frames.back().view.returning_to_printer);
+
+    port.tick(60011ms);
+    EXPECT_TRUE(port.frames.back().view.returning_to_printer);
+    const auto waiting_power = display_policy::situation_of(port.state());
+    port.tick(60012ms);
+    const auto loss = port.frames.back().view;
+    EXPECT_FALSE(loss.returning_to_printer);
+    EXPECT_TRUE(loss.observation_lost_acknowledgement);
+    EXPECT_EQ(loss.observation_lost_origin, LossOriginForm::NoOperationalForm);
+    EXPECT_FALSE(loss.progress.known);
+    EXPECT_FALSE(display_policy::holds_awake(port.state()));
+    EXPECT_NE(display_policy::situation_of(port.state()), waiting_power);
+
+    port.dispatch(Event::display_idle_timer_fired(80012ms));
+    EXPECT_TRUE(port.frames.back().view.observation_lost);
+    EXPECT_FALSE(port.frames.back().view.observation_lost_acknowledgement);
+    port.tick(100s);
+    EXPECT_FALSE(port.frames.back().view.returning_to_printer);
+}
+
+TEST(DisplaySettingsFlowTests, StatusFromTheReportAtExpiryWinsBeforeSilenceIsPresented) {
+    FlowPort port;
+    port.boot(ConfigurationStatus::Valid);
+    port.start_demo();
+    port.dispatch(
+        Event::printer_snapshot(11ms, prd::test::printer_snapshot(PrinterState::Printing, 1)));
+    port.tick(31010ms);
+    ASSERT_TRUE(port.frames.back().view.returning_to_printer);
+
+    // Production dispatches the transport outcome before the body from this same report.
+    ConnectionObservation connected;
+    connected.phase = ConnectionPhase::Connected;
+    port.dispatch(Event::connection_observed(60012ms, connected));
+    EXPECT_TRUE(port.frames.back().view.returning_to_printer);
+    EXPECT_FALSE(port.frames.back().view.observation_lost_acknowledgement);
+    port.dispatch(
+        Event::printer_snapshot(60012ms, prd::test::printer_snapshot(PrinterState::Paused, 2)));
+    port.tick(60013ms);
+    EXPECT_EQ(port.frames.back().view.subject, SubjectState::Paused);
+    EXPECT_FALSE(port.frames.back().view.returning_to_printer);
+    EXPECT_FALSE(port.frames.back().view.observation_lost_acknowledgement);
+}
+
+TEST(DisplaySettingsFlowTests, AnExpiredPrinterErrorCannotHideUnavailableOnDemoExit) {
+    FlowPort port;
+    port.boot(ConfigurationStatus::Valid);
+    port.dispatch(
+        Event::printer_snapshot(7ms, prd::test::printer_snapshot(PrinterState::Error, 1)));
+    port.queued = DisplayRequest{DisplayAction::Demo, {}};
+    port.tick(61000ms);
+    ASSERT_TRUE(port.frames.back().view.user_demo);
+
+    port.tick(92000ms);
+    EXPECT_TRUE(port.frames.back().view.observation_lost_acknowledgement);
+    EXPECT_FALSE(port.frames.back().view.returning_to_printer);
+    EXPECT_FALSE(display_policy::holds_awake(port.state()));
+}
+
+TEST(DisplaySettingsFlowTests, FirstPollFailureOrSilentDeadlineEndsReturnWithoutAReading) {
+    for (const bool failed_reply : {true, false}) {
+        FlowPort port;
+        port.boot(ConfigurationStatus::Valid);
+        port.start_demo();
+        port.gesture(ButtonGesture::ShortPress);
+        port.tick(21ms);
+        ASSERT_TRUE(port.frames.back().view.returning_to_printer);
+
+        if (failed_reply) {
+            ConnectionObservation timeout;
+            timeout.phase = ConnectionPhase::PrinterUnavailable;
+            port.dispatch(Event::connection_observed(4100ms, timeout));
+        } else {
+            port.tick(60021ms);
+            EXPECT_TRUE(port.frames.back().view.returning_to_printer);
+            port.tick(60022ms);
+        }
+
+        const auto loss = port.frames.back().view;
+        EXPECT_FALSE(loss.returning_to_printer);
+        EXPECT_TRUE(loss.observation_lost_acknowledgement);
+        EXPECT_FALSE(loss.progress.known);
+        EXPECT_FALSE(port.state().printer.ever_observed);
+
+        port.dispatch(Event::printer_snapshot(
+            61000ms, prd::test::printer_snapshot(PrinterState::Printing, 1)));
+        EXPECT_EQ(port.frames.back().view.subject, SubjectState::Printing);
+        EXPECT_FALSE(port.frames.back().view.observation_lost);
+    }
+}
+
+TEST(DisplaySettingsFlowTests, HigherPrioritySetupPreemptsReturnWithoutReplayingIt) {
+    FlowPort port;
+    port.boot(ConfigurationStatus::Valid);
+    port.start_demo();
+    port.gesture(ButtonGesture::ShortPress);
+    port.tick(21ms);
+    ASSERT_TRUE(port.frames.back().view.returning_to_printer);
+
+    port.dispatch(Event::provisioning_phase(22ms, ProvisioningPhase::SetupActive));
+    EXPECT_FALSE(port.frames.back().view.returning_to_printer);
+    EXPECT_EQ(port.frames.back().view.provisioning, ProvisioningPhase::SetupActive);
+    port.dispatch(Event::provisioning_phase(23ms, ProvisioningPhase::Inactive));
+    EXPECT_FALSE(port.frames.back().view.returning_to_printer);
+}
+
+TEST(DisplaySettingsFlowTests, AValidStandaloneConfigurationDoesNotWaitForAPrinter) {
+    FlowPort port;
+    port.boot(ConfigurationStatus::Valid, prd::ota::BootImage::Ordinary, false);
+    port.start_demo();
+    port.gesture(ButtonGesture::ShortPress);
+    port.tick(21ms);
+    EXPECT_FALSE(port.open);
+    EXPECT_FALSE(port.frames.back().view.user_demo);
+    EXPECT_FALSE(port.frames.back().view.returning_to_printer);
+    EXPECT_EQ(port.frames.back().view, project(port.state()));
 }
 
 TEST(DisplaySettingsFlowTests, ShortAndTimedExitRemoveDemoFromLiveReadyInBothDisplayModes) {

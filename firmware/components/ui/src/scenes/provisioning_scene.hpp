@@ -82,7 +82,7 @@ class ProvisioningScene {
     // Overwrites the retained credential and the characters LVGL holds.
     void clear_session();
 
-    void set_visible(bool visible);
+    void set_visible(bool visible, bool returning_from_demo = false);
 
     // One render tick. Returns whether the composition is still moving, so the render loop keeps
     // its ramp cadence while a statement is appearing and settles to the idle wait afterwards.
@@ -214,6 +214,7 @@ class ProvisioningScene {
     // The scene and statement entry holds while the panel is Off.
     HoldClock clock_{};
     bool running_{false};
+    bool show_setup_title_at_entry_{false};
     bool statement_{false};
 
     // A setup phase may change without changing scenes (for example, checking the submitted

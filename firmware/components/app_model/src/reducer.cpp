@@ -394,6 +394,7 @@ void apply_configuration(AppState& state, const ConfigurationObservation& observ
         // already been written above and is deliberately NOT touched here: the new
         // configuration is the one fact this event does establish.
         forget_previous_printer(state);
+        state.demo_return = DemoReturnPhase::None;
     }
 
     // §14.1's entry condition — "no valid configuration exists" — and its
@@ -1065,6 +1066,19 @@ bool apply(AppState& state, const Event& event, const Timestamp now) {
                                   : PrinterValidationFailure{};
         return true;
 
+    case EventType::DemoMonitoringResumed:
+        if (state.provisioning != ProvisioningPhase::SetupActive ||
+            state.configuration.status != ConfigurationStatus::Valid) {
+            return false;
+        }
+        state.provisioning = ProvisioningPhase::Inactive;
+        state.setup_failure = {};
+        if (state.configuration.has_printer_configuration) {
+            state.demo_return = DemoReturnPhase::Waiting;
+            state.demo_return_started_at = now;
+        }
+        return true;
+
     case EventType::NetworkObserved:
         apply_network(state, event.network, now);
         return true;
@@ -1272,7 +1286,9 @@ void update_loss_episode(AppState& state) {
 
         // The abstract structural origin, captured once. Not a value, not cached subject data —
         // only which of the axis's six positions the form was at.
-        state.loss_episode.origin = origin_form_of(state.subject);
+        state.loss_episode.origin = state.demo_return == DemoReturnPhase::Unavailable
+                                        ? LossOriginForm::NoOperationalForm
+                                        : origin_form_of(state.subject);
     }
 
     // ⛔ PRIORITY ARRIVING *DURING* THE ACKNOWLEDGEMENT RETIRES AND FORFEITS IT, and merely hiding
@@ -1323,7 +1339,51 @@ void replay_loss_acknowledgement(AppState& state) {
     begin_loss_presentation(state);
 }
 
-void derive_layers(AppState& state, const ReducerPolicy& policy, const Timestamp now) {
+void update_demo_return(AppState& state, const FreshnessPolicy& policy, const Timestamp now,
+                        const EventType event_type) {
+    if (state.demo_return == DemoReturnPhase::None) {
+        return;
+    }
+
+    const auto freshness = state.printer_connection.freshness;
+    if (resolve_presentation_layer(state) != PresentationLayer::SubjectPresentation ||
+        state.ota.phase == OtaPhase::Failed || state.ota.notice_presenting ||
+        !state.configuration.has_printer_configuration || freshness == DataFreshness::Fresh) {
+        state.demo_return = DemoReturnPhase::None;
+        return;
+    }
+
+    if (state.demo_return == DemoReturnPhase::Unavailable) {
+        return;
+    }
+
+    const auto& connection = state.printer_connection;
+    const bool first_reply_failed = !state.printer.ever_observed &&
+                                    connection.last_attempt_at >= state.demo_return_started_at &&
+                                    connection.consecutive_failures != 0;
+    const bool no_route =
+        !state.printer.ever_observed && (state.network.phase == NetworkPhase::Unavailable ||
+                                         state.network.phase == NetworkPhase::Disabled);
+    // With a cached reading, use its existing loss boundary. With no body to age, a failed
+    // first exchange can settle the return, and the same expiry policy bounds total silence.
+    // At exit and after report ingestion, the application task can settle silence. A
+    // connection/identity event from a successful report must not race its status body.
+    const bool expiry_check =
+        event_type == EventType::DemoMonitoringResumed || event_type == EventType::ConfidenceAged;
+    const bool expired =
+        freshness == DataFreshness::Expired ||
+        (!state.printer.ever_observed &&
+         classify_freshness(now - state.demo_return_started_at, policy) == DataFreshness::Expired);
+    if (first_reply_failed || no_route || (expiry_check && expired)) {
+        state.demo_return = DemoReturnPhase::Unavailable;
+        // Loss can have been forfeited under the setup/demo surface. This handover is its
+        // first opportunity to describe the printer; use the normal episode and retirement.
+        state.loss_episode = {};
+    }
+}
+
+void derive_layers(AppState& state, const ReducerPolicy& policy, const Timestamp now,
+                   const EventType event_type) {
     const DataFreshness freshness =
         state.printer.ever_observed
             ? classify_freshness(now - state.printer.observed_at, policy.freshness)
@@ -1369,8 +1429,12 @@ void derive_layers(AppState& state, const ReducerPolicy& policy, const Timestamp
     expire_dynamic_values(state, freshness);
     expire_missing_job(state, policy, now);
 
-    // After the derivations, on the confidence they settled.
-    update_loss_episode(state);
+    update_demo_return(state, policy.freshness, now, event_type);
+
+    // A return in progress owns the panel until a body or a definite loss resolves it.
+    if (state.demo_return != DemoReturnPhase::Waiting) {
+        update_loss_episode(state);
+    }
 }
 
 } // namespace
@@ -1509,7 +1573,7 @@ AppState reduce(const AppState& previous, const Event& event, const ReducerPolic
 
     // Runs whether or not the fact was applied: a rejected snapshot still leaves
     // time advanced, and confidence depends on time.
-    derive_layers(next, policy, now);
+    derive_layers(next, policy, now, event.type);
 
     // §7.1: the revision "increases after every accepted state mutation" — so a
     // duplicate observation, or one that changes nothing a consumer can see,
