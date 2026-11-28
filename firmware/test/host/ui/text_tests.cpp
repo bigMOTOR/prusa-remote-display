@@ -121,6 +121,7 @@ constexpr std::array<TextId, kTextIdCount> kEveryId{
     TextId::SetupRetry,
     TextId::SetupScan,
     TextId::ReturningToPrinter,
+    TextId::SetupReopenAction,
 };
 
 TEST(SetupFailureTextTests, KnownEvidenceSelectsAnActionAndMissingEvidenceKeepsTheExistingTitle) {

@@ -178,6 +178,7 @@ struct ConfigurationObservation {
 struct ProvisioningObservation {
     ProvisioningPhase phase{ProvisioningPhase::Inactive};
     PrinterValidationFailure failure{};
+    bool session_expired{false};
 };
 
 // ⛔ NO SSID FIELD, ON THE SAME GROUND AS NetworkState — see device_data.hpp. The observation is the
@@ -471,6 +472,7 @@ struct Event {
                                                       const ConfigurationObservation& observation);
     [[nodiscard]] static Event provisioning_phase(Timestamp moment, ProvisioningPhase phase,
                                                   PrinterValidationFailure failure = {});
+    [[nodiscard]] static Event setup_session_expired(Timestamp moment, ProvisioningPhase fallback);
 
     [[nodiscard]] static Event demo_monitoring_resumed(Timestamp moment);
 

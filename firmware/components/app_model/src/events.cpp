@@ -178,6 +178,12 @@ Event Event::provisioning_phase(const Timestamp moment, const ProvisioningPhase 
     return event;
 }
 
+Event Event::setup_session_expired(const Timestamp moment, const ProvisioningPhase fallback) {
+    auto event = provisioning_phase(moment, fallback);
+    event.provisioning.session_expired = true;
+    return event;
+}
+
 Event Event::demo_monitoring_resumed(const Timestamp moment) {
     return make(EventType::DemoMonitoringResumed, moment);
 }

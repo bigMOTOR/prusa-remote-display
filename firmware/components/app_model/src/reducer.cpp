@@ -408,9 +408,11 @@ void apply_configuration(AppState& state, const ConfigurationObservation& observ
     if (observation.status == ConfigurationStatus::Missing) {
         state.provisioning = ProvisioningPhase::SetupRequired;
         state.setup_failure = {};
+        state.setup_reopen_available = false;
     } else if (observation.status == ConfigurationStatus::Valid) {
         state.provisioning = ProvisioningPhase::Inactive;
         state.setup_failure = {};
+        state.setup_reopen_available = false;
     }
 }
 
@@ -1060,6 +1062,13 @@ bool apply(AppState& state, const Event& event, const Timestamp now) {
         return true;
 
     case EventType::ProvisioningPhaseObserved:
+        // Keep the cue through a reopen attempt until the new access point is actually up.
+        state.setup_reopen_available =
+            event.provisioning.phase == ProvisioningPhase::SetupRequired &&
+            (state.setup_reopen_available ||
+             (event.provisioning.session_expired &&
+              (state.provisioning == ProvisioningPhase::SetupFailed ||
+               state.provisioning == ProvisioningPhase::ValidatingConfiguration)));
         state.provisioning = event.provisioning.phase;
         state.setup_failure = state.provisioning == ProvisioningPhase::SetupFailed
                                   ? event.provisioning.failure

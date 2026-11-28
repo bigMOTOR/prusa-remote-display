@@ -43,7 +43,7 @@ echo "controls output: $WORK"
 
 SAN=(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -g -O1)
 INC=(-I"$H" -I"$H/stubs" -I"$LV" -I"$LV/src")
-for component in ui app_model app_store app_core prusalink validation fake_source diagnostics platform network button; do
+for component in ui app_model app_store app_core prusalink validation fake_source diagnostics platform network button config storage secrets; do
  INC+=(-I"$FW/components/$component/include" -I"$FW/components/$component/src")
 done
 DEFS=(-DPRD_ASAN_MODE="$MODE" -DLV_CONF_INCLUDE_SIMPLE -DPRD_QR_TEMP_AUDIT)

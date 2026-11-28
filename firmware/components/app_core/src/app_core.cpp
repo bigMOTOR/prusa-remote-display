@@ -3904,7 +3904,7 @@ void local_interface_tick() {
                              (next.return_to_recovery ? "; returning to recovery" : ""));
 
         stop_setup_ap();
-        dispatch(app_model::Event::provisioning_phase(platform::monotonic_time(), next.phase));
+        dispatch(app_model::Event::setup_session_expired(platform::monotonic_time(), next.phase));
 
         // ⬅️ MILESTONE 3.11 T18, OWNER RULING. A session opened out of recovery that ends without
         // replacing the faulted record leaves the fault exactly where it was, so recovery is the

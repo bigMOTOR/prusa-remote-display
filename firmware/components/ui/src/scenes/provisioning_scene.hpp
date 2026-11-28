@@ -28,9 +28,8 @@
 // WHAT IT DRAWS. A text column on the left, a Wi-Fi QR code on the right, and the session
 // password full width beneath both:
 //
-//     SetupRequired    the title alone. The access point is not up yet — the phase is
-//                      dispatched before setup_ap::start() — and it is also where M3.5
-//                      leaves the phase if the access point fails to start.
+//     SetupRequired    the title. After a failed setup session expires, the display
+//                      also shows how to reopen setup with the button.
 //     SetupActive      the title, the network name, the address once M3.7's server is
 //                      listening, the password, and the code that joins the same network.
 //     SetupFailed      reason and next action above the QR and manual setup fields. The QR
@@ -224,6 +223,7 @@ class ProvisioningScene {
     app_model::ProvisioningPhase phase_{app_model::ProvisioningPhase::Inactive};
     bool phase_seen_{false};
     bool recovery_layout_{false};
+    bool reopen_action_{false};
     // One clock moves the intact QR and manual fields on the first recovery entry.
     HoldClock recovery_entry_clock_{};
     std::int32_t recovery_progress_{LV_BEZIER_VAL_MAX};

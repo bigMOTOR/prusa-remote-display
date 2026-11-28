@@ -119,6 +119,7 @@ constexpr std::array<Entry, kTextIdCount> kEnglish{{
     {TextId::SetupRetry, "Try again."},
     {TextId::SetupScan, "Scan the QR code."},
     {TextId::ReturningToPrinter, "Returning to printer…"},
+    {TextId::SetupReopenAction, "Hold the display button for 2 seconds, then release."},
 }};
 
 // --- Compile-time catalogue integrity --------------------------------------

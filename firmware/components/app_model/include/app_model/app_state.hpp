@@ -164,6 +164,7 @@ struct AppState {
     Timestamp demo_return_started_at{};
     ProvisioningPhase provisioning{ProvisioningPhase::Inactive};
     PrinterValidationFailure setup_failure{};
+    bool setup_reopen_available{false};
     ModalSurface modal_surface{ModalSurface::None};
 
     // The facts. device_operation below is derived from these three by the

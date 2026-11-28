@@ -23,6 +23,7 @@ bool content_equals(const AppState& lhs, const AppState& rhs) {
 
     // Device-owned flows.
     if (lhs.provisioning != rhs.provisioning || lhs.setup_failure != rhs.setup_failure ||
+        lhs.setup_reopen_available != rhs.setup_reopen_available ||
         lhs.demo_return != rhs.demo_return || lhs.modal_surface != rhs.modal_surface ||
         lhs.device_fault != rhs.device_fault || lhs.recovery_mode != rhs.recovery_mode ||
         lhs.factory_resetting != rhs.factory_resetting ||

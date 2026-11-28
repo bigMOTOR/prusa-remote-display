@@ -11,12 +11,15 @@
 #include <filesystem>
 #include <set>
 #include <string>
+#include <utility>
 
+#include "../host/support/fake_key_value.hpp"
 #include "../host/support/state_builders.hpp"
 #include "app_model/presentation.hpp"
 #include "app_store/store.hpp"
 #include "components/demo_marker.hpp"
 #include "controller.hpp"
+#include "display_settings_flow.hpp"
 #include "fake_source/scenarios.hpp"
 #include "fonts/fonts.hpp"
 #include "fonts/motion_fonts.hpp"
@@ -195,6 +198,88 @@ std::size_t accent_pixel_count() {
 prd::app_model::Timestamp at(std::int64_t ms) {
     return std::chrono::duration_cast<prd::app_model::Timestamp>(std::chrono::milliseconds{ms});
 }
+// Bind the app-task demo flow to the actual store and controller at the renderer seam.
+class DemoPort {
+  public:
+    explicit DemoPort(const bool configured) {
+        using namespace prd;
+        (void)live.add_observer(
+            [](const app_model::AppState& state, void* context) {
+                auto& port = *static_cast<DemoPort*>(context);
+                if (!port.flow.hides_live(state)) {
+                    port.present(app_model::project(state), state.revision);
+                }
+            },
+            this);
+        app_model::ConfigurationObservation configuration;
+        configuration.status = configured ? app_model::ConfigurationStatus::Valid
+                                          : app_model::ConfigurationStatus::Missing;
+        configuration.has_printer_configuration = configured;
+        dispatch(app_model::Event::configuration_observed(at(0), configuration));
+        if (configured) {
+            app_model::NetworkObservation network;
+            network.phase = app_model::NetworkPhase::Connected;
+            dispatch(app_model::Event::network_observed(at(0), network));
+        }
+        dispatch(app_model::Event::boot_phase(at(0), app_model::BootPhase::Ready));
+        dispatch(
+            app_model::Event::provisioning_phase(at(0), app_model::ProvisioningPhase::SetupActive));
+    }
+
+    void start_demo() {
+        demo_requested_ = true;
+        advance(0);
+    }
+    void advance(const std::uint32_t ms) {
+        flow.tick(*this, at(ms), ms);
+    }
+    bool tap(const std::uint32_t ms) {
+        return flow.consume_gesture(*this, prd::app_model::Event::button_gesture(
+                                               at(ms), prd::app_model::ButtonGesture::ShortPress));
+    }
+
+    [[nodiscard]] const prd::app_model::AppState& state() const {
+        return live.state();
+    }
+    [[nodiscard]] prd::app_core::DisplaySettingsConditions conditions() const {
+        prd::app_core::DisplaySettingsConditions facts;
+        facts.setup_open = setup_open_;
+        return facts;
+    }
+    [[nodiscard]] bool setup_open() const {
+        return setup_open_;
+    }
+    [[nodiscard]] bool receive(prd::provisioning::DisplayRequest& request) {
+        if (!std::exchange(demo_requested_, false)) {
+            return false;
+        }
+        request = {prd::provisioning::DisplayAction::Demo, {}};
+        return true;
+    }
+    [[nodiscard]] prd::storage::KeyValue& storage() {
+        return storage_;
+    }
+    void dispatch(const prd::app_model::Event& event) {
+        (void)live.dispatch(event);
+    }
+    void publish(const prd::provisioning::DisplaySettings&) {}
+    void note_activity(std::uint32_t) {}
+    void present(const prd::app_model::Presentation& view, std::uint32_t) {
+        prd::ui::controller::apply(view);
+    }
+    void teardown_setup() {
+        setup_open_ = false;
+        prd::ui::controller::clear_setup_session();
+    }
+
+    prd::app_store::Store live;
+
+  private:
+    prd::app_core::DisplaySettingsFlow flow;
+    prd::test::FakeKeyValue storage_;
+    bool setup_open_{true};
+    bool demo_requested_{false};
+};
 } // namespace
 
 int main(int argc, char** argv) {
@@ -413,26 +498,59 @@ int main(int argc, char** argv) {
         save(out + "/post-demo-monitoring.rgb565");
 
         settle(setup);
+        const auto setup_rest = digest();
+        std::uint64_t setup_first = 0;
+        for (const bool timed : {false, true}) {
+            DemoPort port(false);
+            settle(app_model::project(port.state()));
+            port.start_demo();
+            tick(0);
+            advance_visible(1100, true);
+            if (timed) {
+                port.advance(28000);
+                tick(0);
+                advance_visible(1100, true);
+                port.advance(30999);
+                tick(0);
+                verify_marker(true);
+                port.advance(31000);
+            } else {
+                require(port.tap(1200), "the demo consumes a short press");
+                verify_marker(true);
+                port.advance(1200);
+            }
+            tick(0);
+            verify_marker(false);
+            const auto setup_entry = digest();
+            if (timed) {
+                require(setup_entry == setup_first,
+                        "timeout and short press restore the exact same first setup frame");
+            }
+            setup_first = setup_entry;
+            const auto prefix = timed ? "/post-demo-setup-timeout" : "/post-demo-setup";
+            save(out + prefix + "-first.rgb565");
+            const auto* setup_title = label_named(lv_screen_active(), "Join this network");
+            require(setup_title != nullptr &&
+                        lv_obj_get_style_text_opa(setup_title, LV_PART_MAIN) == LV_OPA_COVER,
+                    "setup return title is readable immediately");
+            advance_visible(550, false);
+            require(digest() != setup_entry, "demo-to-setup has visible production entry motion");
+            advance_visible(550, false);
+            const auto information = labels();
+            require(port.setup_open() && information.count("PRD-Setup-A1B2") == 1 &&
+                        information.count("Wq7mK2xP9tLr") == 1 &&
+                        information.count("http://192.168.4.1") == 1 && digest() == setup_rest,
+                    "both exits retain the actual session and settle on its exact pixels");
+            save(out + prefix + ".rgb565");
+            std::printf("demo setup %s: first=%016llx settled=%016llx\n",
+                        timed ? "timeout" : "short press",
+                        static_cast<unsigned long long>(setup_first),
+                        static_cast<unsigned long long>(digest()));
+        }
+
         require(demo.start(at(40000)), "second demo starts cleanly");
         const auto restarted = demo.advance(at(40000));
         require(restarted.has_value(), "second Ready exists");
-        settle(*restarted);
-        verify_marker(true);
-        demo.stop();
-        ui::controller::apply(setup);
-        tick(0);
-        verify_marker(false);
-        const auto setup_entry = digest();
-        save(out + "/post-demo-setup-first.rgb565");
-        const auto* setup_title = label_named(lv_screen_active(), "Join this network");
-        require(setup_title != nullptr &&
-                    lv_obj_get_style_text_opa(setup_title, LV_PART_MAIN) == LV_OPA_COVER,
-                "setup return title is visible in the first frame");
-        advance_visible(550, false);
-        require(digest() != setup_entry, "demo-to-setup has visible production entry motion");
-        advance_visible(550, false);
-        require(labels().count("PRD-Setup-A1B2") == 1, "early exit can restore setup");
-        save(out + "/post-demo-setup.rgb565");
 
         auto make_monitor = [] {
             app_store::Store live;
@@ -449,12 +567,18 @@ int main(int argc, char** argv) {
             return live;
         };
 
+        enum class Delayed { KnownProgress, MissingProgress, TransportFailure };
         std::uint64_t first_loss_digest = 0;
-        for (const bool delayed_success : {true, false}) {
-            settle(*restarted);
-            auto live = make_monitor();
-            (void)live.dispatch(app_model::Event::demo_monitoring_resumed(at(31000)));
-            ui::controller::apply(app_model::project(live.state()));
+        for (const auto outcome :
+             {Delayed::KnownProgress, Delayed::MissingProgress, Delayed::TransportFailure}) {
+            DemoPort port(true);
+            port.start_demo();
+            tick(0);
+            advance_visible(1100, true);
+            port.advance(31000);
+            require(!port.setup_open() &&
+                        port.state().demo_return == app_model::DemoReturnPhase::Waiting,
+                    "configured timed exit closes setup and waits for the printer");
             tick(0);
             verify_marker(false);
             auto* title = label_named(lv_screen_active(), "Returning to printer…");
@@ -478,26 +602,52 @@ int main(int argc, char** argv) {
             require(labels().count("PRD-Setup-A1B2") == 0 && labels().count("Printing") == 0,
                     "waiting discloses neither credentials nor readings");
 
-            if (delayed_success) {
-                save(out + "/return-wait-first.rgb565");
+            if (outcome != Delayed::TransportFailure) {
+                const bool has_progress = outcome == Delayed::KnownProgress;
+                if (has_progress) {
+                    save(out + "/return-wait-first.rgb565");
+                }
                 const auto first = digest();
                 advance_visible(550, false);
                 require(digest() != first, "return cue shares the message entry motion");
-                save(out + "/return-wait-mid.rgb565");
-                (void)live.dispatch(app_model::Event::printer_snapshot(
-                    at(32000), prd::test::printer_snapshot(app_model::PrinterState::Printing, 1)));
-                ui::controller::apply(app_model::project(live.state()));
+                if (has_progress) {
+                    save(out + "/return-wait-mid.rgb565");
+                }
+                constexpr std::string_view with_progress =
+                    R"({"printer":{"state":"PRINTING","temp_nozzle":215,"temp_bed":60},)"
+                    R"("job":{"id":173,"progress":78,"time_remaining":900}})";
+                constexpr std::string_view without_progress =
+                    R"({"printer":{"state":"PRINTING","temp_nozzle":215,"temp_bed":60},)"
+                    R"("job":{"id":173}})";
+                const auto received = validation::apply_status_body(
+                    port.live, has_progress ? with_progress : without_progress, at(32000), {1, 1});
+                require(received.decoded == prusalink::DecodeError::None && received.mutated &&
+                            received.job_reported,
+                        "the delayed branch receives a valid production-decoded status body");
+                auto check_reading = [&] {
+                    const auto reading = app_model::project(port.state());
+                    const auto ink = labels();
+                    require(ink.count("Printing") == 1 && ink.count("Returning to printer…") == 0 &&
+                                reading.progress.known == has_progress &&
+                                ink.count("Progress unavailable") == (has_progress ? 0U : 1U) &&
+                                ink.count("78") == (has_progress ? 1U : 0U) &&
+                                ink.count("15m left") == (has_progress ? 1U : 0U),
+                            "first and settled live ink say exactly what the status body supplies");
+                };
                 tick(0);
                 verify_marker(false);
-                require(labels().count("Printing") == 1 &&
-                            labels().count("Returning to printer…") == 0,
-                        "first real reading replaces the cue");
-                save(out + "/return-live-first.rgb565");
+                check_reading();
+                const auto prefix = has_progress ? "/return-live" : "/return-no-progress";
+                save(out + prefix + "-first.rgb565");
+                advance_visible(1100, false);
+                check_reading();
+                save(out + prefix + "-settled.rgb565");
+                std::printf("delayed live progress=%s: true reading visible first and settled\n",
+                            has_progress ? "78%, 15m left" : "absent");
             } else {
                 app_model::ConnectionObservation timeout;
                 timeout.phase = app_model::ConnectionPhase::PrinterUnavailable;
-                (void)live.dispatch(app_model::Event::connection_observed(at(35000), timeout));
-                ui::controller::apply(app_model::project(live.state()));
+                port.dispatch(app_model::Event::connection_observed(at(35000), timeout));
                 tick(0);
                 verify_marker(false);
                 require(labels().count("Printer unavailable") == 1 &&

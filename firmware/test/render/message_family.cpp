@@ -25,9 +25,11 @@
 // Run with an output directory to capture frames; run with --controls to execute the negative
 // controls, which deliberately feed each detector a violation and require it to fire.
 
+#include "app_store/store.hpp"
 #include "controller.hpp"
 #include "fonts/fonts.hpp"
 #include "fonts/motion_fonts.hpp"
+#include "reentry.hpp"
 #include "scene_selection.hpp"
 #include "text/scene_text.hpp"
 #include "text/text.hpp"
@@ -1282,6 +1284,21 @@ int main(int argc, char** argv) {
                    "setup phase frame writes");
     };
 
+    const auto check_validation_clearance = [&](const char* sample) {
+        auto* const title = visible_label(lv_screen_active(), "Checking that network");
+        auto* const network = visible_label(lv_screen_active(), "Network");
+        require(title && network, "ordinary validation shows both the title and Network");
+        lv_area_t title_box{};
+        lv_area_t network_box{};
+        lv_obj_get_coords(title, &title_box);
+        lv_obj_get_coords(network, &network_box);
+        std::printf("ordinary validating %s: title %d,%d-%d,%d; Network top %d; %d clear rows\n",
+                    sample, title_box.x1, title_box.y1, title_box.x2, title_box.y2, network_box.y1,
+                    network_box.y1 - title_box.y2 - 1);
+        require(title_box.y2 + theme::kSpace1 < network_box.y1,
+                "ordinary checking title clears the Network caption");
+    };
+
     Presentation validating = setup;
     validating.provisioning = ProvisioningPhase::ValidatingConfiguration;
     watch_setup_phase_qr = true;
@@ -1300,6 +1317,7 @@ int main(int argc, char** argv) {
     }
     require(same_code(pixels), "the QR does not move or dim when validation begins");
     const auto validating_first = pixels;
+    check_validation_clearance("first");
     save_setup_phase("first");
     tick(304);
     require(pixels != validating_first, "the internal phase title resolves visibly");
@@ -1307,6 +1325,7 @@ int main(int argc, char** argv) {
     require(setup_phase_qr_flushes == 0,
             "the QR block has no flushed area during the phase transition");
     const auto validating_held = pixels;
+    check_validation_clearance("middle");
     save_setup_phase("middle");
     controller::note_panel_visible(false);
     const auto held_flushes = flushes;
@@ -1323,6 +1342,7 @@ int main(int argc, char** argv) {
     require(same_code(pixels), "the QR is unchanged at the new endpoint");
     require(setup_phase_qr_flushes == 0,
             "the QR block has no flushed area during the phase transition");
+    check_validation_clearance("settled");
     save_setup_phase("settled");
     watch_setup_phase_qr = false;
 
@@ -1473,22 +1493,100 @@ int main(int argc, char** argv) {
     setup_phase_qr_top = kSetupQrTop;
     std::puts("PASS internal setup phase motion, truthful replacement, and stable retry QR");
 
-    // Back uses the ordinary SetupRequired title while retiring the private session immediately.
-    Presentation back = setup;
-    back.provisioning = ProvisioningPhase::SetupRequired;
+    // The real privileged idle decision dispatches after the session mailbox is cleared.
+    // Holding the display button is the way back in. A short press carries no such intent.
+    using namespace std::chrono_literals;
+    namespace reentry = prd::app_core::reentry;
+    constexpr auto reopen_copy = "Hold the display button for 2 seconds, then release.";
+    prd::app_store::Store setup_store;
+    prd::app_model::ConfigurationObservation missing;
+    missing.status = prd::app_model::ConfigurationStatus::Missing;
+    (void)setup_store.dispatch(prd::app_model::Event::configuration_observed(0ms, missing));
+    (void)setup_store.dispatch(
+        prd::app_model::Event::boot_phase(1ms, prd::app_model::BootPhase::Ready));
+    const auto first_boot = prd::app_model::project(setup_store.state());
+    require(!first_boot.setup_reopen_available, "ordinary first boot carries no reopen cue");
+    (void)setup_store.dispatch(
+        prd::app_model::Event::provisioning_phase(10ms, ProvisioningPhase::SetupActive));
+    (void)setup_store.dispatch(prd::app_model::Event::provisioning_phase(
+        20ms, ProvisioningPhase::ValidatingConfiguration));
+    reentry::PrivilegedSession idle;
+    idle.begin(10);
+    idle.set_transaction_running(true, 20);
+    require(!idle.expired(reentry::kIdleLifetimeMs + 20),
+            "running validation cannot expire the setup session");
+    (void)setup_store.dispatch(prd::app_model::Event::provisioning_phase(
+        40ms, ProvisioningPhase::SetupFailed, failed.setup_failure));
+    idle.set_transaction_running(false, 40);
+    constexpr auto expiry_ms = reentry::kIdleLifetimeMs + 40;
+    (void)setup_store.dispatch(
+        prd::app_model::Event::button_gesture(50ms, prd::app_model::ButtonGesture::ShortPress));
+    require(setup_store.state().provisioning == ProvisioningPhase::SetupFailed &&
+                !idle.expired(expiry_ms - 1) && idle.expired(expiry_ms),
+            "after failure a short tap leaves setup open until the real idle boundary");
+    const auto after_idle =
+        reentry::after_expiry(false, prd::app_core::ProvisioningDecision::StartSetup);
+    controller::clear_setup_session();
+    idle.end();
+    (void)setup_store.dispatch(prd::app_model::Event::setup_session_expired(
+        std::chrono::milliseconds{expiry_ms}, after_idle.phase));
+    const auto back = prd::app_model::project(setup_store.state());
     controller::apply(back);
     recovery_qr_visible = false;
-    require(tick(0), "back to setup required animates the new title");
+    require(tick(0), "expired setup cue uses visible entry motion");
     const auto back_first = pixels;
-    Drawn back_drawn;
-    collect(lv_screen_active(), back_drawn);
-    require(back_drawn.labels.count("Setup required") == 1 &&
-                back_drawn.labels.count(session_password) == 0 && !same_code(pixels, kFailureQrTop),
-            "back replaces recovery wording and immediately retires its QR and password");
+    auto check_reopen = [&] {
+        auto* const title = visible_label(setup_screen, "Setup required");
+        auto* const action = visible_label(setup_screen, reopen_copy);
+        Drawn drawn;
+        collect(setup_screen, drawn);
+        require(
+            title && action &&
+                lv_obj_get_style_text_opa(action, LV_PART_MAIN) >= theme::kSetupFailureEntryLevel &&
+                drawn.labels.count(session_password) == 0 &&
+                drawn.labels.count("PRD-Setup-A1B2") == 0 &&
+                drawn.labels.count("http://192.168.4.1") == 0 && !same_code(pixels, kFailureQrTop),
+            "expired setup paints the title and reopen action without its private session");
+        lv_area_t title_box{};
+        lv_area_t action_box{};
+        lv_obj_get_coords(title, &title_box);
+        lv_obj_get_coords(action, &action_box);
+        require(title_box.y2 < action_box.y1 && action_box.y2 < theme::kCanvasContent.bottom(),
+                "reopen title and complete action fit in distinct rows");
+    };
+    check_reopen();
+    save_setup_phase("expired-first");
     tick(352);
-    require(pixels != back_first, "back title visibly progresses");
+    check_reopen();
+    require(pixels != back_first, "the reopen title and action progress visibly");
+    const auto back_middle = pixels;
+    save_setup_phase("expired-middle");
     tick(800);
-    require(!tick(16), "back settles without idle work");
+    check_reopen();
+    require(pixels != back_middle && !tick(16), "the reopen cue settles without idle work");
+    save_setup_phase("expired-settled");
+
+    (void)setup_store.dispatch(prd::app_model::Event::provisioning_phase(
+        std::chrono::milliseconds{expiry_ms + 1}, ProvisioningPhase::SetupRequired));
+    require(prd::app_model::project(setup_store.state()).setup_reopen_available,
+            "the cue remains available until a reopen attempt succeeds");
+    (void)setup_store.dispatch(prd::app_model::Event::provisioning_phase(
+        std::chrono::milliseconds{expiry_ms + 2}, ProvisioningPhase::SetupActive));
+    require(!prd::app_model::project(setup_store.state()).setup_reopen_available,
+            "a newly open session retires the cue");
+    const auto configured_idle =
+        reentry::after_expiry(true, prd::app_core::ProvisioningDecision::NotRequired);
+    (void)setup_store.dispatch(prd::app_model::Event::setup_session_expired(
+        std::chrono::milliseconds{expiry_ms + 3}, configured_idle.phase));
+    require(setup_store.state().provisioning == ProvisioningPhase::Inactive &&
+                !prd::app_model::project(setup_store.state()).setup_reopen_available,
+            "a configured session expiry falls through to ordinary monitoring");
+    controller::apply(first_boot);
+    tick(0);
+    tick(1120);
+    require(!visible_label(setup_screen, reopen_copy),
+            "first-boot negative control keeps the original title-only screen");
+    save_setup_phase("expired-first-boot-control");
 
     // Receive a failure while the regular scene itself is still entering from a different scene.
     blank();
