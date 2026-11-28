@@ -232,9 +232,24 @@ TEST(ServedPageTests, ASubmissionInFlightCannotBeDuplicated) {
     // three POSTs went out where one was intended. Each duplicate on the Wi-Fi step restarts
     // the station and abandons the attempt already running.
     EXPECT_TRUE(contains(js, "var inFlight = false"));
-    EXPECT_TRUE(contains(js, "if (inFlight) {"));
-    EXPECT_TRUE(contains(js, "inFlight = true"));
-    EXPECT_TRUE(contains(js, "inFlight = false"));
+
+    const std::size_t wifi = at(js, "function submitWifi(");
+    const std::size_t printer = at(js, "function submitPrinter(");
+    const std::size_t load = at(js, "function load(");
+    ASSERT_TRUE(wifi < printer && printer < load && load != std::string::npos);
+    const std::string wifi_handler = js.substr(wifi, printer - wifi);
+    const std::string printer_handler = js.substr(printer, load - printer);
+
+    EXPECT_LT(at(wifi_handler, "if (setupComplete || inFlight || byId(\"wifiSubmit\").hidden) {\n"
+                               "      return;\n    }"),
+              at(wifi_handler, "inFlight = true;"));
+    EXPECT_LT(at(wifi_handler, "inFlight = true;"), at(wifi_handler, "post(\"wifi\","));
+    EXPECT_TRUE(contains(wifi_handler, "inFlight = false;"));
+
+    EXPECT_LT(at(printer_handler, "if (setupComplete || inFlight) {\n      return;\n    }"),
+              at(printer_handler, "inFlight = true;"));
+    EXPECT_LT(at(printer_handler, "inFlight = true;"), at(printer_handler, "post(\"printer\","));
+    EXPECT_TRUE(contains(printer_handler, "inFlight = false;"));
 }
 
 TEST(ServedPageTests, TheWifiFieldsAreSubmittedVerbatim) {
