@@ -27,6 +27,7 @@
 
   // A submission has been accepted and no terminal state has been seen yet.
   var awaiting = false;
+  var setupComplete = false;
 
   // Whether this connection may change the display's configuration.
   //
@@ -357,6 +358,9 @@
   }
 
   function renderUpdate() {
+    if (setupComplete) {
+      return;
+    }
     var available = updateVersion !== "";
     show(byId("updateCard"), available || updateInstalling);
     setText("updateVersion", updateVersion);
@@ -372,7 +376,7 @@
   }
 
   function installUpdate() {
-    if (!canInstall || updateInstalling) {
+    if (setupComplete || !canInstall || updateInstalling) {
       return;
     }
     busy("updateInstall", true, "Install update", "Starting…");
@@ -554,14 +558,21 @@
   }
 
   function finish() {
+    setupComplete = true;
+    awaiting = false;
     inFlight = false;
+    setDiagnostic("");
+    setupFeedback("", "", false);
     show(byId("wifiForm"), false);
     show(byId("printerForm"), false);
+    show(byId("displaySettings"), false);
+    show(byId("updateCard"), false);
     setText("lead", "Setup complete.");
     var done = byId("done");
     if (done) {
       done.textContent =
-        "Saved. This setup network is switching off — the display is on your own Wi-Fi now.";
+        "Look at your display now. This setup network is switching off. " +
+        "To reopen setup, hold the display button for about 2 seconds, then release it.";
       show(done, true);
     }
   }
@@ -704,7 +715,7 @@
     }
     if (reason === "printer-unusable-response" && incompleteResponse === true) {
       return ["The printer response was incomplete",
-        "Check this Wi-Fi again, then retry the printer check."];
+        "Check this Wi-Fi again to reopen the printer step."];
     }
 
     // Existing reasons keep their wording. The leading sentence identifies the
@@ -715,6 +726,9 @@
   }
 
   function renderDisplaySettings(status) {
+    if (setupComplete) {
+      return;
+    }
     var enabled = canConfigure && status.canAdjustDisplay === true;
     var playing = canConfigure && status.demoRunning === true;
     show(byId("wifiSubmit"), !playing);
@@ -791,7 +805,7 @@
 
   function saveDisplaySettings(event) {
     event.preventDefault();
-    if (displaySettingsRevision === null || displaySaveBusy || demoBusy) {
+    if (setupComplete || displaySettingsRevision === null || displaySaveBusy || demoBusy) {
       return;
     }
 
@@ -852,7 +866,8 @@
 
   function showDemo() {
     var button = byId("showDemo");
-    if (demoBusy || displaySaveBusy || button.hidden || displaySettingsRevision === null) {
+    if (setupComplete || demoBusy || displaySaveBusy || button.hidden ||
+        displaySettingsRevision === null) {
       return;
     }
 
@@ -877,6 +892,15 @@
   }
 
   function render(status) {
+    if (setupComplete) {
+      return false;
+    }
+    // An AP status can still advertise capabilities during shutdown grace. For this page
+    // the saved result is terminal, but LAN and restarted attempts keep their own views.
+    if (canConfigure && !deviceRestarted && status.setupState === "succeeded") {
+      finish();
+      return false;
+    }
     renderUpdate();
     renderDisplaySettings(status);
     if (canConfigure && status.demoRunning === true && !demoBusy) {
@@ -932,12 +956,6 @@
         enterPrinterStep();
         return false;
 
-      case "succeeded":
-        awaiting = false;
-        setupFeedback("", "", false);
-        finish();
-        return false;
-
       case "failed":
         awaiting = false;
         busy("printerSubmit", false, "Save and finish", "Saving…");
@@ -988,7 +1006,7 @@
 
   function submitWifi(event) {
     event.preventDefault();
-    if (inFlight || byId("wifiSubmit").hidden) {
+    if (setupComplete || inFlight || byId("wifiSubmit").hidden) {
       return;
     }
     inFlight = true;
@@ -1042,7 +1060,7 @@
 
   function submitPrinter(event) {
     event.preventDefault();
-    if (inFlight) {
+    if (setupComplete || inFlight) {
       return;
     }
     inFlight = true;

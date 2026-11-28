@@ -239,9 +239,28 @@ const SCENARIOS = [
   },
   {
     name: "printer-all-valid",
+    widths: [320, 393],
     statuses: ["editing"],
     setup: { wifi: accepted("wifi"), printer: accepted("printer") },
     after: { wifi: ["validating", "wifi-validated"], printer: ["succeeded"] },
+    display: { canAdjustDisplay: true, canShowDemo: true, displaySettingsRevision: "0",
+               displayMode: "0", backlight: "1" },
+    expectPosts: 2,
+    expectUpdatePosts: 0,
+  },
+  {
+    // A reload during the AP's shutdown grace still sees the result. Independently published
+    // capabilities must not show actions again while the saved session is closing.
+    name: "setup-already-saved",
+    widths: [320, 393],
+    statuses: ["succeeded"],
+    setup: {},
+    display: { canAdjustDisplay: true, canShowDemo: true, displaySettingsRevision: "0",
+               displayMode: "0", backlight: "1" },
+    canInstall: true,
+    updateVersion: "0.2.0",
+    expectPosts: 0,
+    expectUpdatePosts: 0,
   },
   {
     name: "summary-success-then-error",

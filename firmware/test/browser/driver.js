@@ -124,6 +124,31 @@
     check(label + " touch height (" + button.height + "px)", button.height >= 48, true);
   }
 
+  async function checkTerminalSetup() {
+    for (var i = 0; i < 40 && byId("done").hidden; i += 1) await wait(150);
+    checkTruthy("completion notice is rendered", byId("done").getClientRects().length);
+    check("completion heading", byId("lead").textContent, "Setup complete.");
+    check("completion remains a success", css("done", "borderLeftColor"), SUCCESS);
+    check("completion names the next step and how to reopen setup", byId("done").textContent,
+      "Look at your display now. This setup network is switching off. " +
+      "To reopen setup, hold the display button for about 2 seconds, then release it.");
+    checkTruthy("completion copy fits the phone", D.documentElement.scrollWidth <= W.innerWidth);
+    ["wifiForm", "printerForm", "displaySettings", "updateCard", "wifiSubmit", "printerSubmit",
+     "displaySave", "showDemo", "updateInstall"].forEach(function (id) {
+      check(id + " occupies no space after setup completes", byId(id).getClientRects().length, 0);
+    });
+    byId("displaySave").focus();
+    check("hidden display save cannot take keyboard focus", D.activeElement === byId("displaySave"), false);
+    // A form's hidden ancestor keeps it off screen, but is not a submission guard.
+    byId("displaySettings").requestSubmit();
+    byId("showDemo").dispatchEvent(new W.Event("click"));
+    byId("updateInstall").dispatchEvent(new W.Event("click"));
+    byId("wifiForm").requestSubmit();
+    byId("printerForm").requestSubmit();
+    await wait(150); // Let the fixture count any requests these actions sent.
+    checkTruthy("completion remains visible after hidden actions", byId("done").getClientRects().length);
+  }
+
   async function printerFailure(expected, host = "192.168.1.50") {
     checkTruthy("reached printer step", await reachPrinterStep());
     type("printerHost", host);
@@ -218,7 +243,7 @@
       await printerFailure("PrusaLink denied access Check this Wi-Fi again, then verify the API key in PrusaLink on your printer.");
     },
     "printer-incomplete-response": async function () {
-      await printerFailure("The printer response was incomplete Check this Wi-Fi again, then retry the printer check.");
+      await printerFailure("The printer response was incomplete Check this Wi-Fi again to reopen the printer step.");
     },
     "printer-server-error": async function () {
       await printerFailure("PrusaLink returned a server error. Wait a moment, then check this Wi-Fi again and retry.");
@@ -290,7 +315,7 @@
       type("printerHost", "192.168.1.50");
       type("printerPort", "8080");
       type("printerApiKey", "PLACEHOLDERKEY123");
-      await failPrinter("The printer response was incomplete Check this Wi-Fi again, then retry the printer check.",
+      await failPrinter("The printer response was incomplete Check this Wi-Fi again to reopen the printer step.",
                         "Your Wi-Fi worked.");
       checkAppearance("first failure message", feedback);
       checkAppearance("first report offer", open);
@@ -574,19 +599,19 @@
     },
 
     "printer-all-valid": async function () {
+      for (var i = 0; i < 30 && byId("showDemo").hidden; i += 1) await wait(50);
+      checkTruthy("display settings are visible in active setup", byId("displaySave").getClientRects().length);
+      checkTruthy("demo is offered in active setup", byId("showDemo").getClientRects().length);
       checkTruthy("reached printer step", await reachPrinterStep());
       byId("printerHost").value = "192.168.1.50";
       byId("printerApiKey").value = "PLACEHOLDERKEY123";
       submit("printerForm");
-      var ok = false;
-      for (var i = 0; i < 60; i += 1) {
-        if (!byId("done").hidden) { ok = true; break; }
-        await wait(150);
-      }
-      check("reached done", ok, true);
+      await checkTerminalSetup();
       check("no field marked", markedIds(PRINTER).length, 0);
-      check("printer form hidden", byId("printerForm").hidden, true);
-      check("done is success", css("done", "borderLeftColor"), SUCCESS);
+    },
+
+    "setup-already-saved": async function () {
+      await checkTerminalSetup();
     },
 
     "summary-success-then-error": async function () {
