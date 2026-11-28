@@ -118,18 +118,19 @@ export function start(port) {
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
 
-    // ⛔ THE PAGE UNDER TEST RUNS IN A 375-WIDE IFRAME, AND THAT IS NOT A CONVENIENCE.
+    // The page under test runs in an iframe at the scenario's phone width.
     // Chrome clamps --window-size to a 500 px minimum on macOS, so a run that asked for 375
     // silently laid out at 500 and the screenshot was cropped rather than phone-width — an
-    // instrument reporting a width it did not have. An iframe of exactly 375x812 gives the real
+    // instrument reporting a width it did not have. An iframe with explicit dimensions gives the real
     // page a real phone viewport, and being same-origin the driver can still reach into it.
     if (req.method === "GET" && url.pathname === "/") {
+      const width = active.width ?? 375;
       const wrapper =
         `<!doctype html><html><head><meta charset="utf-8"><title>harness</title>` +
         `<style>html,body{margin:0;background:#000}` +
-        `iframe{width:375px;height:812px;border:0;display:block}</style></head><body>` +
+        `iframe{width:${width}px;height:812px;border:0;display:block}</style></head><body>` +
         `<iframe id="frame" src="/page"></iframe>` +
-        `<script>window.__scenario=${JSON.stringify(active.name)};</script>` +
+        `<script>window.__scenario=${JSON.stringify(active.name)};window.__viewportWidth=${width};</script>` +
         `<script src="/__driver.js"></script></body></html>`;
       send(res, 200, wrapper, TYPES["index.html"]);
       return;

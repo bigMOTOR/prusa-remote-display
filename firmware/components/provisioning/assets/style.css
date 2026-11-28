@@ -191,6 +191,35 @@ select:focus-visible {
   outline-offset: 1px;
 }
 
+.select-control {
+  position: relative;
+}
+
+.select-control select {
+  appearance: none;
+  color-scheme: dark;
+  min-height: 44px;
+  padding-inline-end: 36px;
+}
+
+/* Keep the native picker and give its closed control a legible indicator on the dark field. */
+.select-control::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-end: 16px;
+  width: 8px;
+  height: 8px;
+  border: solid var(--tertiary);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-70%) rotate(45deg);
+  pointer-events: none;
+}
+
+.select-control:has(select:disabled) {
+  opacity: 0.6;
+}
+
 /* An invalid field carries the ERROR hue, not the accent. The accent is this page's
    ordinary emphasis — it is on the submit button and the facts panel — so using it for a
    failed field made a failure indistinguishable from ordinary furniture. */
@@ -230,6 +259,33 @@ button {
 
 button:disabled {
   opacity: 0.6;
+}
+
+.form-actions {
+  display: flex;
+  flex-direction: column;
+  margin-top: 16px;
+}
+
+.form-actions > button {
+  border: 1px solid transparent;
+  padding: 13px;
+}
+
+/* Leave empty live regions in place without adding a gap of their own. */
+.form-actions > :not(:first-child, :empty) {
+  margin-top: 8px;
+}
+
+.form-actions > button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+#showDemo {
+  background: transparent;
+  color: var(--primary);
+  border-color: var(--tertiary);
 }
 
 /* The summary sits ABOVE the primary action, inside the form. Below it, on a phone, it is

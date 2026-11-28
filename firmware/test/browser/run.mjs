@@ -76,6 +76,7 @@ const accepted = (stage, extra = {}) => ({ accepted: true, stage, ...extra });
 const SCENARIOS = [
   {
     name: "display-settings-and-demo",
+    widths: [320, 393],
     statuses: ["editing"],
     display: { canAdjustDisplay: true, canShowDemo: true, displaySettingsRevision: "0",
                displayMode: "0", backlight: "1" },
@@ -154,6 +155,7 @@ const SCENARIOS = [
   },
   {
     name: "wifi-retry",
+    widths: [320, 393],
     statuses: ["editing"],
     setup: { wifi: accepted("wifi") },
     // Attempt 1 fails; the user edits and resubmits; attempt 2 succeeds with nothing else
@@ -778,7 +780,10 @@ async function main() {
   let failed = 0;
   const shots = [];
 
-  for (const scenario of SCENARIOS) {
+  const cases = SCENARIOS.flatMap((scenario) => (scenario.widths ?? [375]).map((width) => ({
+    ...scenario, width,
+  })));
+  for (const scenario of cases) {
     arm(scenario);
     const profile = await mkdtemp(join(tmpdir(), "prd-chrome-"));
     const chrome = spawnChrome(`http://127.0.0.1:${PORT}/`, profile);
@@ -865,7 +870,7 @@ async function main() {
 
     if (problems.length) {
       failed += 1;
-      console.log(`FAIL  ${scenario.name}`);
+      console.log(`FAIL  ${scenario.name}  [${scenario.width}px]`);
       for (const problem of problems) console.log(`        ${problem}`);
     } else {
       console.log(
@@ -908,7 +913,7 @@ async function main() {
   server.close();
 
   console.log("");
-  console.log(`scenarios: ${SCENARIOS.length}   failed: ${failed}`);
+  console.log(`scenarios: ${cases.length}   failed: ${failed}`);
   console.log(`screenshots: ${shots.length} in ${SHOTS}   teardown: ${captureMs}ms total`);
   process.exit(failed === 0 ? 0 : 1);
 }

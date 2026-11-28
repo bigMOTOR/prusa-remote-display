@@ -15,7 +15,7 @@
   var notes = {};
 
   // The page under test lives in the iframe. Same origin, so everything below reads the REAL
-  // document, the REAL app.js state and the REAL computed styles — at a genuine 375 px width.
+  // document, the REAL app.js state and the REAL computed styles at the scenario's phone width.
   var W = null;
   var D = null;
 
@@ -107,6 +107,23 @@
     return [byId("setupFeedbackReason").textContent, byId("setupFeedbackAction").textContent].join(" ").trim();
   }
 
+  function bounds(id) {
+    return byId(id).getBoundingClientRect();
+  }
+
+  function checkGap(label, above, below, min, max) {
+    var gap = bounds(below).top - bounds(above).bottom;
+    check(label + " (" + gap + "px)", gap >= min && gap <= max, true);
+  }
+
+  function checkActionEdges(label, action, reference) {
+    var button = bounds(action);
+    var field = bounds(reference);
+    check(label + " left edge", button.left, field.left);
+    check(label + " right edge", button.right, field.right);
+    check(label + " touch height (" + button.height + "px)", button.height >= 48, true);
+  }
+
   async function printerFailure(expected, host = "192.168.1.50") {
     checkTruthy("reached printer step", await reachPrinterStep());
     type("printerHost", host);
@@ -137,13 +154,28 @@
       checkTruthy("display controls follow primary Wi-Fi",
                   byId("wifiForm").getBoundingClientRect().bottom <=
                     byId("displaySettings").getBoundingClientRect().top);
+      checkActionEdges("Wi-Fi action", "wifiSubmit", "wifiSsid");
+      checkGap("Wi-Fi hint to action", "wifiPasswordHint", "wifiSubmit", 12, 20);
+      checkActionEdges("Display save aligns with Wi-Fi action", "displaySave", "wifiSubmit");
+      checkActionEdges("Display demo aligns with save", "showDemo", "displaySave");
+      check("Wi-Fi and Display actions share a height", bounds("wifiSubmit").height, bounds("displaySave").height);
+      check("Display actions share a height", bounds("showDemo").height, bounds("displaySave").height);
+      checkGap("Backlight to save", "backlight", "displaySave", 12, 20);
+      checkGap("Save to demo with empty status", "displaySave", "showDemo", 8, 12);
+      check("empty save status consumes no height", bounds("displaySaveStatus").height, 0);
+      check("unused demo status is hidden", byId("demoStatus").getClientRects().length, 0);
       check("default timer selected", byId("displayMode").value, "0");
       check("default standard backlight selected", byId("backlight").value, "1");
       byId("displayMode").value = "1";
       byId("backlight").value = "2";
       byId("displaySave").click();
+      check("save disabled while saving", byId("displaySave").disabled, true);
+      check("demo disabled while saving", byId("showDemo").disabled, true);
+      checkGap("disabled actions stay separated", "displaySave", "showDemo", 8, 12);
       checkTruthy("settings save settled", await waitInteractive("displaySave", 3000));
       check("save acknowledged", byId("displaySaveStatus").textContent, "Display settings saved.");
+      checkGap("Save to acknowledgement", "displaySave", "displaySaveStatus", 8, 12);
+      checkGap("Acknowledgement to demo", "displaySaveStatus", "showDemo", 8, 12);
 
       byId("showDemo").click();
       for (var j = 0; j < 30 && byId("demoStatus").textContent === "Starting demo…"; j += 1)
@@ -151,7 +183,11 @@
       check("demo exit instruction", byId("demoStatus").textContent,
             "Demo running. Press the display button to exit.");
       check("repeat demo hidden while playing", byId("showDemo").hidden, true);
+      check("hidden demo action consumes no space", byId("showDemo").getClientRects().length, 0);
       check("save disabled while playing", byId("displaySave").disabled, true);
+      check("Backlight disabled while playing", byId("backlight").disabled, true);
+      checkGap("Backlight to disabled save", "backlight", "displaySave", 12, 20);
+      checkGap("Demo instruction follows acknowledgement", "displaySaveStatus", "demoStatus", 8, 12);
       for (var k = 0; k < 30 && byId("showDemo").hidden; k += 1) await wait(100);
       check("demo returned to the settings page", byId("demoStatus").textContent, "Demo ended.");
       check("saved mode retained", byId("displayMode").value, "1");
@@ -350,15 +386,21 @@
       submit("wifiForm");
       for (var i = 0; i < 40 && wifiStatus().hidden; i += 1) await wait(150);
       check("failed once", wifiStatus().hidden, false);
+      checkActionEdges("Wi-Fi retry action", "wifiSubmit", "wifiSsid");
+      checkGap("Wi-Fi hint to retry", "wifiPasswordHint", "wifiSubmit", 12, 20);
       // Edit and resubmit — a recoverable failure, D-6.
       type("wifiPassword", "placeholder123");
       submit("wifiForm");
+      check("retry temporarily disables the Wi-Fi action", byId("wifiSubmit").disabled, true);
+      checkGap("Wi-Fi hint to disabled retry", "wifiPasswordHint", "wifiSubmit", 12, 20);
       var ok = false;
       for (var j = 0; j < 60; j += 1) {
         if (!byId("printerForm").hidden) { ok = true; break; }
         await wait(150);
       }
       check("retry reached printer step", ok, true);
+      checkActionEdges("Printer action", "printerSubmit", "printerHost");
+      checkGap("Printer hint to action", "printerHint", "printerSubmit", 12, 20);
       notes.submissions = 2;
     },
 
@@ -1177,7 +1219,7 @@
     notes.scrollWidth = doc.scrollWidth;
     notes.clientWidth = doc.clientWidth;
 
-    check("viewport width is the iPhone width", W.innerWidth, 375);
+    check("viewport width is the requested phone width", W.innerWidth, window.__viewportWidth);
     if (doc.scrollWidth > doc.clientWidth + 1) {
       failures.push(
         "horizontal overflow: scrollWidth " + doc.scrollWidth + " > clientWidth " + doc.clientWidth,
