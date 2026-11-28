@@ -1152,6 +1152,10 @@ TEST(PrinterFailureMappingTests, StatusAndBodyFailuresAgreeAcrossSetupSurfaces) 
         expected_report += test.summary;
         expected_report += test.report_status;
         expected_report += test.report_body;
+        if (test.lcd == TextId::SetupPrinterIncomplete) {
+            expected_report +=
+                "\nNext step: Recheck Wi-Fi in the setup page, then retry the printer check.";
+        }
         EXPECT_EQ(provisioning::diagnostic_report(snapshot, "1", version), expected_report);
     }
 }

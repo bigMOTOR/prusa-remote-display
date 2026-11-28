@@ -11,7 +11,7 @@ namespace prd::ui::demo_marker {
 inline constexpr int kWidth = 180;
 inline constexpr int kHeight = 11;
 inline constexpr int kLeft = 70;
-inline constexpr int kTop = 12;
+inline constexpr int kTop = 8;
 inline constexpr int kPixelsPerByte = 4;
 inline constexpr int kAlphaBits = 2;
 inline constexpr int kMaxAlpha = 3;

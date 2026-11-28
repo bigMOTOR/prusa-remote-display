@@ -571,7 +571,7 @@
     busy("wifiSubmit", false, "Check this Wi-Fi", "Checking…");
     show(byId("wifiForm"), true);
     show(byId("printerForm"), false);
-    setText("lead", wifiLead);
+    setText("lead", incompleteResponse === true ? "Your Wi-Fi worked." : wifiLead);
 
     if (reason !== "device-restarted") {
       recoveringSetup = true;
@@ -704,7 +704,7 @@
     }
     if (reason === "printer-unusable-response" && incompleteResponse === true) {
       return ["The printer response was incomplete",
-        "Check the printer firmware. Check this Wi-Fi again, then verify the PrusaLink address."];
+        "Check this Wi-Fi again, then retry the printer check."];
     }
 
     // Existing reasons keep their wording. The leading sentence identifies the
@@ -717,6 +717,7 @@
   function renderDisplaySettings(status) {
     var enabled = canConfigure && status.canAdjustDisplay === true;
     var playing = canConfigure && status.demoRunning === true;
+    show(byId("wifiSubmit"), !playing);
     show(byId("displaySettings"), enabled || playing);
     show(byId("showDemo"), enabled && status.canShowDemo === true);
     byId("displayMode").disabled = !enabled;
@@ -724,7 +725,7 @@
     byId("displaySave").disabled = !enabled || displaySaveBusy || demoBusy;
     byId("showDemo").disabled = displaySaveBusy || demoBusy;
     if (playing) {
-      setText("demoStatus", "Demo running. Press the display button to exit.");
+      setText("demoStatus", "Demo running. Press the button on the display to exit.");
       show(byId("demoStatus"), true);
     }
     if (enabled && displaySettingsRevision === null) {
@@ -832,7 +833,7 @@
         });
       }
       if (started) {
-        setText("demoStatus", "Demo ended.");
+        setText("demoStatus", "Demo ended. You can continue setup.");
         return;
       }
       if (remaining === 0) {
@@ -987,7 +988,7 @@
 
   function submitWifi(event) {
     event.preventDefault();
-    if (inFlight) {
+    if (inFlight || byId("wifiSubmit").hidden) {
       return;
     }
     inFlight = true;

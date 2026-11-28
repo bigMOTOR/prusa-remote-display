@@ -115,7 +115,7 @@ constexpr std::array<Entry, kTextIdCount> kEnglish{{
     {TextId::SetupPrinterUnreachable, "Printer unreachable"},
     {TextId::SetupPrinterIncomplete, "Printer response incomplete"},
     {TextId::SetupCheckPrinterPower, "Check printer power and address."},
-    {TextId::SetupCheckPrinterAddress, "Check the PrusaLink address."},
+    {TextId::SetupRetryOnPage, "Retry on the setup page."},
     {TextId::SetupRetry, "Try again."},
     {TextId::SetupScan, "Scan the QR code."},
     {TextId::ReturningToPrinter, "Returning to printer…"},
@@ -255,7 +255,7 @@ TextId setup_failed_action(const TextId title) {
     case TextId::SetupPrinterDenied:
         return TextId::AccessCheckKey;
     case TextId::SetupPrinterIncomplete:
-        return TextId::SetupCheckPrinterAddress;
+        return TextId::SetupRetryOnPage;
     case TextId::SetupPrinterSilent:
     case TextId::SetupPrinterServerError:
         return TextId::SetupRetry;

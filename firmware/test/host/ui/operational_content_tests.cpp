@@ -481,7 +481,7 @@ TEST(OperationalContentTests, PreparingsSubtitleCannotReturnWithoutAMachineSuppl
         TextId::SetupPrinterUnreachable,
         TextId::SetupPrinterIncomplete,
         TextId::SetupCheckPrinterPower,
-        TextId::SetupCheckPrinterAddress,
+        TextId::SetupRetryOnPage,
         TextId::SetupRetry,
         TextId::SetupScan,
     };

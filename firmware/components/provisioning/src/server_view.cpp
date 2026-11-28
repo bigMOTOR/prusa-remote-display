@@ -84,6 +84,11 @@ using app_model::PrinterValidationStage;
     return {};
 }
 
+[[nodiscard]] bool retry_incomplete_reply(const ServerSnapshot& snapshot) {
+    return snapshot.setup_reason.view() == "printer-unusable-response" &&
+           snapshot.validation_failure.body_interrupted();
+}
+
 } // namespace
 
 // ⬅️ DEFINED HERE RATHER THAN IN server.cpp, WHICH IS WHY IT MOVED. The label is a pure switch over
@@ -187,8 +192,7 @@ std::string status_body(const ServerSnapshot& snapshot, const Surface arrival,
 
         // This distinction is for truthful recovery copy. The status view still exposes
         // neither the HTTP status nor the more detailed manual report.
-        if (snapshot.setup_reason.view() == "printer-unusable-response" &&
-            snapshot.validation_failure.body_interrupted()) {
+        if (retry_incomplete_reply(snapshot)) {
             body += ',';
             append_json_bool(body, FieldName{"printerResponseIncomplete"}, true);
         }
@@ -225,6 +229,9 @@ std::string diagnostic_report(const ServerSnapshot& snapshot,
         if (failure.reason == PrinterValidationReason::TransportFailed) {
             report += "\nResponse body: The connection failed while reading it.";
         }
+    }
+    if (retry_incomplete_reply(snapshot)) {
+        report += "\nNext step: Recheck Wi-Fi in the setup page, then retry the printer check.";
     }
 
     return report;

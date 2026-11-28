@@ -282,10 +282,19 @@ button:disabled {
   outline-offset: 1px;
 }
 
+#displaySave,
 #showDemo {
   background: transparent;
   color: var(--primary);
   border-color: var(--tertiary);
+}
+
+#demoStatus {
+  padding: 12px 14px;
+  background: var(--surface);
+  border-radius: 8px;
+  color: var(--primary);
+  font-weight: 600;
 }
 
 /* The summary sits ABOVE the primary action, inside the form. Below it, on a phone, it is

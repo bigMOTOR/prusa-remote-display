@@ -78,6 +78,7 @@ const SCENARIOS = [
     name: "display-settings-and-demo",
     widths: [320, 393],
     statuses: ["editing"],
+    setup: {},
     display: { canAdjustDisplay: true, canShowDemo: true, displaySettingsRevision: "0",
                displayMode: "0", backlight: "1" },
     expectDisplayPosts: ["[1,2]", '"demo"'],
@@ -110,6 +111,7 @@ const SCENARIOS = [
   },
   {
     name: "diagnostic-report-retry",
+    widths: [320, 393],
     statuses: ["editing"],
     setup: { wifi: accepted("wifi"), printer: accepted("printer") },
     after: {
@@ -121,7 +123,7 @@ const SCENARIOS = [
       ],
     },
     reports: {
-      "7": "Prusa Remote Display setup diagnostic\nFirmware: 1.2.0\nStage: PrusaLink status check\nSummary: PrusaLink returned HTTP headers.\nHTTP status: 200\nResponse body: The connection failed while reading it.",
+      "7": "Prusa Remote Display setup diagnostic\nFirmware: 1.2.0\nStage: PrusaLink status check\nSummary: PrusaLink returned HTTP headers.\nHTTP status: 200\nResponse body: The connection failed while reading it.\nNext step: Recheck Wi-Fi in the setup page, then retry the printer check.",
       "8": "Prusa Remote Display setup diagnostic\nFirmware: 1.2.0\nStage: PrusaLink version check\nSummary: PrusaLink denied access.\nHTTP status: 403\nResponse body: The connection failed while reading it.",
     },
     expectPosts: 4,

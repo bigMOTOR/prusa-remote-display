@@ -1029,8 +1029,9 @@ int main(int argc, char** argv) {
     setup.provisioning = ProvisioningPhase::SetupActive;
     constexpr const char* session_password = "Wq7mK2xP9tLr";
     prd::ui::SetupSession session;
-    session.ssid.assign("PRD-SETUP-A1B2");
+    session.ssid.assign("PRD-Setup-A1B2");
     session.password.assign(session_password);
+    session.url.assign("http://192.168.4.1");
     // Keep this first-arrival assertion ahead of statement coverage: the old-code control for
     // the Required gate must fail on the privacy property itself, not on a later re-entry edge.
     Presentation early_required = setup;
@@ -1053,8 +1054,9 @@ int main(int argc, char** argv) {
     {
         Drawn drawn;
         collect(lv_screen_active(), drawn);
-        require(drawn.labels.count("PRD-SETUP-A1B2") == 1, "the session network is drawn");
+        require(drawn.labels.count("PRD-Setup-A1B2") == 1, "the session network is drawn");
         require(drawn.labels.count("Wq7mK2xP9tLr") == 1, "the session password is drawn");
+        require(drawn.labels.count("http://192.168.4.1") == 1, "the manual setup URL is drawn");
     }
     const auto light = rgb565(theme::kColorPrimary);
     const auto code_field = count_colour(pixels, light);
@@ -1074,7 +1076,7 @@ int main(int argc, char** argv) {
         collect(lv_screen_active(), drawn);
         require(drawn.labels.count("Wi-Fi unavailable") == 1, "the statement owns the canvas");
         require(drawn.labels.count("Wq7mK2xP9tLr") == 0, "no credential survives on the panel");
-        require(drawn.labels.count("PRD-SETUP-A1B2") == 0, "and no session row either");
+        require(drawn.labels.count("PRD-Setup-A1B2") == 0, "and no session row either");
     }
     require(count_colour(pixels, light) < code_field / 4,
             "the encoded code is cleared, not merely covered");
@@ -1230,7 +1232,7 @@ int main(int argc, char** argv) {
         collect(lv_screen_active(), drawn);
         require(drawn.labels.count(session_password) == 1,
                 "a session that arrived while the scene was hidden is drawn on re-entry");
-        require(drawn.labels.count("PRD-SETUP-A1B2") == 1, "with its network row");
+        require(drawn.labels.count("PRD-Setup-A1B2") == 1, "with its network row");
         require(drawn.labels.count("Update failed") == 0, "and no statement residue");
         require(drawn.labels.count("Restart the display.") == 0, "not even its instruction");
     }
@@ -1428,7 +1430,20 @@ int main(int argc, char** argv) {
                 "retry retires advice immediately");
     }
     save_setup_phase("retry-first");
+    const auto retry_copy_clears_network = [&] {
+        auto* const title = visible_label(setup_screen, "Checking that network");
+        auto* const network = visible_label(setup_screen, "Network");
+        require(title != nullptr && network != nullptr, "retry shows checking and network");
+        lv_area_t title_box{};
+        lv_area_t network_box{};
+        lv_obj_get_coords(title, &title_box);
+        lv_obj_get_coords(network, &network_box);
+        require(title_box.y2 + theme::kSpace1 < network_box.y1,
+                "post-failure checking title clears the network caption");
+    };
+    retry_copy_clears_network();
     tick(1100);
+    retry_copy_clears_network();
     require(same_code(pixels, kFailureQrTop), "retry leaves the complete QR byte-identical");
 
     controller::apply(setup);
@@ -1447,7 +1462,7 @@ int main(int argc, char** argv) {
         collect(lv_screen_active(), drawn);
         require(drawn.labels.count("Printer response incomplete") == 1,
                 "accurate body failure reason");
-        require(drawn.labels.count("Check the PrusaLink address.") == 1,
+        require(drawn.labels.count("Retry on the setup page.") == 1,
                 "accurate body failure advice");
     }
     tick(1100);
@@ -1494,9 +1509,10 @@ int main(int argc, char** argv) {
             "an interrupted offer keeps the same bounded path");
     controller::apply(validating);
     tick(0);
+    retry_copy_clears_network();
     require(recovery_qr_top(settled_setup) == interrupted_top &&
                 !visible_label(setup_screen, "Printer response incomplete") &&
-                !visible_label(setup_screen, "Check the PrusaLink address."),
+                !visible_label(setup_screen, "Retry on the setup page."),
             "retry clears both stale failure lines without moving the QR");
     tick(40);
     const auto retry_top = recovery_qr_top(settled_setup);
@@ -1510,7 +1526,7 @@ int main(int argc, char** argv) {
             "a second failure during the entry does not restart or reverse the QR");
     tick(220);
     require(visible_label(setup_screen, "Printer response incomplete") &&
-                visible_label(setup_screen, "Check the PrusaLink address.") &&
+                visible_label(setup_screen, "Retry on the setup page.") &&
                 same_code(pixels, kFailureQrTop),
             "the true copy and full QR settle at the accepted endpoint");
     save_setup_phase("interrupted-failure-middle");
@@ -1534,13 +1550,13 @@ int main(int argc, char** argv) {
     };
     const auto retired = [&] {
         require(!visible_label(setup_screen, session_password) &&
-                    !visible_label(setup_screen, "PRD-SETUP-A1B2") &&
+                    !visible_label(setup_screen, "PRD-Setup-A1B2") &&
                     count_colour(pixels, light) < 1000,
                 "the previous network, password and QR are gone in the first frame");
     };
     const auto failure_copy_hidden = [&] {
         return !visible_label(setup_screen, "Printer response incomplete") &&
-               !visible_label(setup_screen, "Check the PrusaLink address.");
+               !visible_label(setup_screen, "Retry on the setup page.");
     };
     start_in_flight();
     controller::apply(back);
@@ -1571,7 +1587,7 @@ int main(int argc, char** argv) {
     tick(0);
     require(same_code(pixels, kFailureQrTop) &&
                 visible_label(setup_screen, "Printer response incomplete") &&
-                visible_label(setup_screen, "Check the PrusaLink address."),
+                visible_label(setup_screen, "Retry on the setup page."),
             "return from a statement draws the current failure and settled QR");
 
     start_in_flight();
@@ -1599,7 +1615,7 @@ int main(int argc, char** argv) {
     controller::set_setup_session(new_session);
     tick(0);
     require(!visible_label(setup_screen, session_password) &&
-                !visible_label(setup_screen, "PRD-SETUP-A1B2") &&
+                !visible_label(setup_screen, "PRD-Setup-A1B2") &&
                 visible_label(setup_screen, "AM23456789BC") &&
                 pixels[kFailureQrTop * w + kSetupQrLeft] == light &&
                 !same_code(pixels, kFailureQrTop),
@@ -1613,7 +1629,7 @@ int main(int argc, char** argv) {
         Drawn drawn;
         collect(lv_screen_active(), drawn);
         require(drawn.labels.count("Printer response incomplete") == 0 &&
-                    drawn.labels.count("Check the PrusaLink address.") == 0 &&
+                    drawn.labels.count("Retry on the setup page.") == 0 &&
                     drawn.labels.count(session_password) == 0,
                 "operational paint has no recovery copy or setup credential");
     };
@@ -1947,7 +1963,7 @@ int main(int argc, char** argv) {
         Drawn drawn;
         collect(lv_screen_active(), drawn);
         require(drawn.labels.count(session_password) == 0 &&
-                    drawn.labels.count("PRD-SETUP-A1B2") == 0 &&
+                    drawn.labels.count("PRD-Setup-A1B2") == 0 &&
                     drawn.labels.count("Checking that network") == 0,
                 "successful setup leaves no visible credential or validation copy");
     };
@@ -2328,7 +2344,7 @@ int main(int argc, char** argv) {
         } cases[]{
             {{Stage::Status, Reason::TransportFailed, 200},
              "Printer response incomplete",
-             "Check the PrusaLink address."},
+             "Retry on the setup page."},
             {{Stage::Status, Reason::None, 0}, "That did not work", "Scan the QR code."},
             {{Stage::Status, Reason::Timeout, 0}, "No reply", "Try again."},
             {{Stage::VersionProbe, Reason::Unreachable, 0},

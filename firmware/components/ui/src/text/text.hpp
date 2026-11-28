@@ -302,7 +302,7 @@ enum class TextId : std::uint8_t {
     SetupPrinterUnreachable = 64,
     SetupPrinterIncomplete = 65,
     SetupCheckPrinterPower = 66,
-    SetupCheckPrinterAddress = 67,
+    SetupRetryOnPage = 67,
     SetupRetry = 68,
     SetupScan = 69,
     ReturningToPrinter = 70,

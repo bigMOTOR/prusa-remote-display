@@ -195,12 +195,13 @@ TEST(SetupDiagnosticTests, TransportFailureDistinguishesReceivedHeadersFromInter
     auto snapshot = editing_on_station_a();
 
     snapshot.set_setup_state(
-        SetupState::Failed, {},
+        SetupState::Failed, "printer-unusable-response",
         {PrinterValidationStage::Status, PrinterValidationReason::TransportFailed, 200});
     EXPECT_EQ(diagnostic_report(snapshot, "1", version),
               "Prusa Remote Display setup diagnostic\nFirmware: 1.2.0\n"
               "Stage: PrusaLink status check\nSummary: PrusaLink returned HTTP headers.\n"
-              "HTTP status: 200\nResponse body: The connection failed while reading it.");
+              "HTTP status: 200\nResponse body: The connection failed while reading it.\n"
+              "Next step: Recheck Wi-Fi in the setup page, then retry the printer check.");
 
     snapshot.set_setup_state(
         SetupState::Failed, "printer-unauthorized",

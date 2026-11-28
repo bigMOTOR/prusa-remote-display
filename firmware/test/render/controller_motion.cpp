@@ -304,16 +304,16 @@ int main(int argc, char** argv) {
             }
         };
         ui::SetupSession fixture;
-        (void)fixture.ssid.assign("PRD-Setup-0123");
-        (void)fixture.password.assign("fixture123");
-        (void)fixture.url.assign("http://192.0.2.1");
+        (void)fixture.ssid.assign("PRD-Setup-A1B2");
+        (void)fixture.password.assign("Wq7mK2xP9tLr");
+        (void)fixture.url.assign("http://192.168.4.1");
         ui::controller::set_setup_session(fixture);
         auto setup = app_model::project(prd::test::booted_device());
         setup.layer = app_model::PresentationLayer::RecoveryOrProvisioning;
         setup.provisioning = app_model::ProvisioningPhase::SetupActive;
         settle(setup);
         verify_marker(false);
-        require(labels().count("PRD-Setup-0123") == 1, "setup fixture is genuinely visible");
+        require(labels().count("PRD-Setup-A1B2") == 1, "setup fixture is genuinely visible");
 
         validation::UserDemo demo;
         require(demo.start(at(0)), "demo starts");
@@ -325,10 +325,10 @@ int main(int argc, char** argv) {
 
         // Target partial flushes can split the left, right, top or bottom of the marker.
         const std::array<lv_area_t, 4> clips{{
-            {68, 14, 76, 18},
-            {245, 14, 252, 18},
-            {130, 10, 134, 16},
-            {130, 19, 134, 24},
+            {68, ui::demo_marker::kTop + 2, 76, ui::demo_marker::kTop + 6},
+            {245, ui::demo_marker::kTop + 2, 252, ui::demo_marker::kTop + 6},
+            {130, ui::demo_marker::kTop - 2, 134, ui::demo_marker::kTop + 4},
+            {130, ui::demo_marker::kTop + 7, 134, ui::demo_marker::kTop + 12},
         }};
         for (const auto& area : clips) {
             std::array<std::uint16_t, 64> band{};
@@ -368,6 +368,15 @@ int main(int argc, char** argv) {
             tick(0);
             verify_marker(true);
             if (timestamp == 15500) {
+                constexpr int first_gap_row = ui::demo_marker::kTop + ui::demo_marker::kHeight;
+                constexpr int gap = 4;
+                for (int y = first_gap_row; y < first_gap_row + gap; ++y) {
+                    const auto begin = pixels.cbegin() + y * kWidth + ui::demo_marker::kLeft;
+                    require(
+                        std::all_of(begin, begin + ui::demo_marker::kWidth,
+                                    [background](const auto pixel) { return pixel == background; }),
+                        "demo error ring leaves four clear rows below the demo marker");
+                }
                 save(out + "/demo-error-first.rgb565");
             }
             const auto boundary = digest();
@@ -380,8 +389,8 @@ int main(int argc, char** argv) {
             now = timestamp + 1100;
             require(digest() != prior_frame, "every new stage changes the visible frame");
             const auto visible = labels();
-            require(visible.count("PRD-Setup-0123") == 0 && visible.count("fixture123") == 0 &&
-                        visible.count("http://192.0.2.1") == 0,
+            require(visible.count("PRD-Setup-A1B2") == 0 && visible.count("Wq7mK2xP9tLr") == 0 &&
+                        visible.count("http://192.168.4.1") == 0,
                     "no setup identity, credential or address in a demo frame");
             save(out + "/demo-" + std::to_string(timestamp) + ".rgb565");
             std::printf("demo %u settled %016llx\n", timestamp,
@@ -422,7 +431,7 @@ int main(int argc, char** argv) {
         advance_visible(550, false);
         require(digest() != setup_entry, "demo-to-setup has visible production entry motion");
         advance_visible(550, false);
-        require(labels().count("PRD-Setup-0123") == 1, "early exit can restore setup");
+        require(labels().count("PRD-Setup-A1B2") == 1, "early exit can restore setup");
         save(out + "/post-demo-setup.rgb565");
 
         auto make_monitor = [] {
@@ -466,7 +475,7 @@ int main(int argc, char** argv) {
             std::printf("demo return title=%ld/%ld px glyph=%u px\n",
                         static_cast<long>(text_size.x), static_cast<long>(title_width),
                         static_cast<unsigned>(ellipsis.box_w));
-            require(labels().count("PRD-Setup-0123") == 0 && labels().count("Printing") == 0,
+            require(labels().count("PRD-Setup-A1B2") == 0 && labels().count("Printing") == 0,
                     "waiting discloses neither credentials nor readings");
 
             if (delayed_success) {

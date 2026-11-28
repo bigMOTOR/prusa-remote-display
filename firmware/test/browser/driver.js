@@ -160,6 +160,11 @@
       checkActionEdges("Display demo aligns with save", "showDemo", "displaySave");
       check("Wi-Fi and Display actions share a height", bounds("wifiSubmit").height, bounds("displaySave").height);
       check("Display actions share a height", bounds("showDemo").height, bounds("displaySave").height);
+      check("Wi-Fi is the primary action", css("wifiSubmit", "backgroundColor"), ACCENT);
+      check("Display save has the same secondary treatment as demo",
+            css("displaySave", "backgroundColor"), css("showDemo", "backgroundColor"));
+      check("Display save has a visible outline", css("displaySave", "borderLeftColor"),
+            css("showDemo", "borderLeftColor"));
       checkGap("Backlight to save", "backlight", "displaySave", 12, 20);
       checkGap("Save to demo with empty status", "displaySave", "showDemo", 8, 12);
       check("empty save status consumes no height", bounds("displaySaveStatus").height, 0);
@@ -177,11 +182,16 @@
       checkGap("Save to acknowledgement", "displaySave", "displaySaveStatus", 8, 12);
       checkGap("Acknowledgement to demo", "displaySaveStatus", "showDemo", 8, 12);
 
+      fillWifi("ProbeNet", "placeholder123");
       byId("showDemo").click();
       for (var j = 0; j < 30 && byId("demoStatus").textContent === "Starting demo…"; j += 1)
         await wait(50);
       check("demo exit instruction", byId("demoStatus").textContent,
-            "Demo running. Press the display button to exit.");
+            "Demo running. Press the button on the display to exit.");
+      check("Wi-Fi check unavailable during demo", css("wifiSubmit", "display"), "none");
+      submit("wifiForm");
+      check("demo guidance uses primary contrast", css("demoStatus", "color"),
+            css("showDemo", "color"));
       check("repeat demo hidden while playing", byId("showDemo").hidden, true);
       check("hidden demo action consumes no space", byId("showDemo").getClientRects().length, 0);
       check("save disabled while playing", byId("displaySave").disabled, true);
@@ -189,10 +199,17 @@
       checkGap("Backlight to disabled save", "backlight", "displaySave", 12, 20);
       checkGap("Demo instruction follows acknowledgement", "displaySaveStatus", "demoStatus", 8, 12);
       for (var k = 0; k < 30 && byId("showDemo").hidden; k += 1) await wait(100);
-      check("demo returned to the settings page", byId("demoStatus").textContent, "Demo ended.");
+      check("demo returned to the settings page", byId("demoStatus").textContent,
+            "Demo ended. You can continue setup.");
+      check("demo confirmation remains prominent", css("demoStatus", "fontWeight"), "600");
       check("saved mode retained", byId("displayMode").value, "1");
       check("saved backlight retained", byId("backlight").value, "2");
       check("initial setup remains available", byId("wifiForm").hidden, false);
+      check("Wi-Fi check restored", css("wifiSubmit", "backgroundColor"), ACCENT);
+      check("Wi-Fi check visible and enabled after demo",
+            !byId("wifiSubmit").hidden && !byId("wifiSubmit").disabled, true);
+      check("demo preserves the Wi-Fi name", byId("wifiSsid").value, "ProbeNet");
+      check("demo preserves the Wi-Fi password", byId("wifiPassword").value, "placeholder123");
     },
     "printer-unreachable": async function () {
       await printerFailure("Couldn’t reach the printer Check the printer’s power. Check this Wi-Fi again, then verify the printer address and port.", "printer.local");
@@ -201,7 +218,7 @@
       await printerFailure("PrusaLink denied access Check this Wi-Fi again, then verify the API key in PrusaLink on your printer.");
     },
     "printer-incomplete-response": async function () {
-      await printerFailure("The printer response was incomplete Check the printer firmware. Check this Wi-Fi again, then verify the PrusaLink address.");
+      await printerFailure("The printer response was incomplete Check this Wi-Fi again, then retry the printer check.");
     },
     "printer-server-error": async function () {
       await printerFailure("PrusaLink returned a server error. Wait a moment, then check this Wi-Fi again and retry.");
@@ -224,12 +241,13 @@
       var wifiLead = lead.textContent;
       var reducedMotion = W.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-      async function failPrinter(expected) {
+      async function failPrinter(expected, expectedLead = wifiLead) {
         submit("printerForm");
         for (var i = 0; i < 40 && card.hidden; i += 1) await wait(150);
         check("failure returned to Wi-Fi", byId("wifiForm").hidden, false);
         check("printer hidden until Wi-Fi recheck", byId("printerForm").hidden, true);
-        check("Wi-Fi lead restored after printer failure", lead.textContent, wifiLead);
+        check("Wi-Fi lead reflects the known result", lead.textContent, expectedLead);
+        check("Wi-Fi recheck is the primary action", css("wifiSubmit", "backgroundColor"), ACCENT);
         check("Wi-Fi network preserved", byId("wifiSsid").value, "ProbeNet");
         check("Wi-Fi password preserved", byId("wifiPassword").value === "placeholder123", true);
         check("failure advice", wifiStatusText(), expected);
@@ -272,10 +290,14 @@
       type("printerHost", "192.168.1.50");
       type("printerPort", "8080");
       type("printerApiKey", "PLACEHOLDERKEY123");
-      await failPrinter("The printer response was incomplete Check the printer firmware. Check this Wi-Fi again, then verify the PrusaLink address.");
+      await failPrinter("The printer response was incomplete Check this Wi-Fi again, then retry the printer check.",
+                        "Your Wi-Fi worked.");
       checkAppearance("first failure message", feedback);
       checkAppearance("first report offer", open);
       await showReport("Stage: PrusaLink status check", "HTTP status: 200");
+      checkTruthy("body failure report keeps the cause and the supported next step",
+                  report.value.includes("Response body: The connection failed while reading it.\n" +
+                    "Next step: Recheck Wi-Fi in the setup page, then retry the printer check."));
       open.click();
       check("manual collapse immediately hides report", panel.hidden, true);
       check("manual collapse clears selected report", report.value, "");
@@ -293,6 +315,7 @@
       check("printer step restored through Wi-Fi check", byId("printerForm").hidden, false);
       check("Wi-Fi form hidden on printer step", byId("wifiForm").hidden, true);
       check("printer lead restored through Wi-Fi check", lead.textContent, printerLead);
+      check("printer completion is the primary action", css("printerSubmit", "backgroundColor"), ACCENT);
       check("report remains absent on printer step", card.hidden, true);
       check("report remains empty on printer step", report.value, "");
       check("address preserved on printer step", byId("printerHost").value, "192.168.1.50");
@@ -306,6 +329,7 @@
       await showReport("Stage: PrusaLink version check", "HTTP status: 403");
       checkTruthy("replacement reports denied access", report.value.includes("PrusaLink denied access."));
       checkTruthy("replacement reports interrupted body", report.value.includes("Response body: The connection failed while reading it."));
+      checkTruthy("denied access retains its own advice", !report.value.includes("Next step:"));
       checkTruthy("superseded report is absent", !report.value.includes("HTTP status: 200"));
       for (const animation of panel.getAnimations()) await animation.finished;
       check("report opacity after motion", css("diagnosticPanel", "opacity"), "1");
