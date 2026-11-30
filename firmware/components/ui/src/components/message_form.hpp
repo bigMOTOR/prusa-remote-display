@@ -87,6 +87,9 @@ class MessageForm {
     // recedes as one body". Idempotent: a repeated level with an unchanged symbol draws nothing.
     void paint(std::int32_t level);
 
+    // The setup reopen cue uses the same statement and settles to its normal action row.
+    void offset_explanation(std::int32_t offset_y);
+
     void show(bool visible);
 
     [[nodiscard]] bool built() const {
@@ -122,6 +125,7 @@ class MessageForm {
     double mix_{0};
     double painted_mix_{-1};
     std::int32_t level_{-1};
+    std::int32_t explanation_y_{0};
     bool statement_{false};
     bool immediate_title_{false};
 };

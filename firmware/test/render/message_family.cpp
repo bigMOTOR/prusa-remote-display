@@ -1255,6 +1255,22 @@ int main(int argc, char** argv) {
         }
         return true;
     };
+    const auto has_qr_edge = [&] {
+        // A whole quiet-zone edge cannot be mistaken for white glyphs in the
+        // shared recovery title. Include an attenuated QR, not just its full white.
+        constexpr auto right = kSetupQrLeft + kSetupQrSide - 1;
+        int run = 0;
+        auto previous = pixels[0];
+        for (int y = 0; y < h; ++y) {
+            const auto pixel = pixels[y * w + right];
+            run = (pixel != pixels[0] && pixel == previous) ? run + 1 : 1;
+            if (pixel != pixels[0] && run >= kSetupQrSide) {
+                return true;
+            }
+            previous = pixel;
+        }
+        return false;
+    };
     const auto recovery_qr_top = [&](const Frame& source) {
         // The right edge stays clear of the text even when copy has the QR's light colour.
         constexpr auto right = kSetupQrLeft + kSetupQrSide - 1;
@@ -1552,16 +1568,17 @@ int main(int argc, char** argv) {
         auto* const action = visible_label(setup_screen, reopen_copy);
         Drawn drawn;
         collect(setup_screen, drawn);
-        require(
-            title && action && lv_obj_get_style_text_opa(title, LV_PART_MAIN) == LV_OPA_COVER &&
-                lv_obj_get_style_text_opa(action, LV_PART_MAIN) >= theme::kSetupFailureEntryLevel &&
-                !visible_label(setup_screen, "Setup required") &&
-                !visible_label(setup_screen,
-                               cause == expired_copy ? ap_failed_copy : expired_copy) &&
-                drawn.labels.count(session_password) == 0 &&
-                drawn.labels.count("PRD-Setup-A1B2") == 0 &&
-                drawn.labels.count("http://192.168.4.1") == 0 && !same_code(pixels, kFailureQrTop),
-            "the exact cause and action are visible immediately without private session data");
+        require(title && action && visible_label(setup_screen, "!") &&
+                    lv_obj_get_style_text_opa(title, LV_PART_MAIN) == LV_OPA_COVER &&
+                    lv_obj_get_style_text_opa(action, LV_PART_MAIN) >=
+                        theme::kSetupFailureEntryLevel &&
+                    !visible_label(setup_screen, "Setup required") &&
+                    !visible_label(setup_screen,
+                                   cause == expired_copy ? ap_failed_copy : expired_copy) &&
+                    drawn.labels.count(session_password) == 0 &&
+                    drawn.labels.count("PRD-Setup-A1B2") == 0 &&
+                    drawn.labels.count("http://192.168.4.1") == 0 && !has_qr_edge(),
+                "the exact cause and action are visible immediately without private session data");
         lv_area_t title_box{};
         lv_area_t action_box{};
         lv_obj_get_coords(title, &title_box);
@@ -1631,6 +1648,45 @@ int main(int argc, char** argv) {
     require(!std::equal(pixels.begin(), pixels.end(), failed_ap_previous.begin()) && !tick(16),
             "AP retry cue settles without idle work");
     save_setup_phase("ap-start-failed-settled");
+
+    const std::vector<std::uint16_t> ap_settled_pixels(pixels.begin(), pixels.end());
+    const auto matches_ap_settled = [&] {
+        return std::equal(pixels.begin(), pixels.end(), ap_settled_pixels.begin());
+    };
+    const auto ap_settled = prd::app_model::project(failed_ap.state());
+    const auto repaint_ap = [&] { controller::apply(prd::app_model::project(failed_ap.state())); };
+    (void)failed_ap.dispatch(
+        prd::app_model::Event::provisioning_phase(3ms, ProvisioningPhase::SetupRequired));
+    (void)failed_ap.dispatch(
+        prd::app_model::Event::button_gesture(4ms, prd::app_model::ButtonGesture::LongPress));
+    repaint_ap();
+    require(!tick(16) && matches_ap_settled(),
+            "requesting setup alone must not replay an actual failure");
+
+    for (const auto failure_at : {5ms, 6ms}) {
+        (void)failed_ap.dispatch(
+            prd::app_model::Event::setup_access_point_start_failed(failure_at, true));
+        repaint_ap();
+        require(tick(0) && check_reopen(ap_failed_copy) == ap_action_start && !matches_ap_settled(),
+                "each actual repeated AP failure replays the truthful cue exactly once");
+        if (failure_at == 5ms) {
+            save_setup_phase("ap-start-failed-repeat-first");
+        }
+        tick(352);
+        require(check_reopen(ap_failed_copy) == ap_action_mid,
+                "a repeated failure uses the same visible recovery motion");
+        const std::vector<std::uint16_t> repeated_middle(pixels.begin(), pixels.end());
+        repaint_ap();
+        tick(0);
+        require(std::equal(pixels.begin(), pixels.end(), repeated_middle.begin()),
+                "an unchanged presentation must not replay the cue");
+    }
+    save_setup_phase("ap-start-failed-repeat-middle");
+    tick(800);
+    require(!tick(16) && matches_ap_settled() &&
+                prd::app_model::project(failed_ap.state()) != ap_settled,
+            "the repeated cue settles to the same pixels and has no idle animation");
+    save_setup_phase("ap-start-failed-repeat-settled");
 
     // A fresh store with no submission, failure, or validation history. Only opening
     // the AP creates the idle deadline. Render both sides of the real timer boundary.
@@ -1744,13 +1800,13 @@ int main(int argc, char** argv) {
         tick(0);
         tick(72);
         const auto qr_top = recovery_qr_top(settled_setup);
-        require(qr_top > kSetupQrTop && qr_top < kFailureQrTop,
+        require(qr_top > kSetupQrTop && qr_top < kFailureQrTop && has_qr_edge(),
                 "the privacy control begins during QR travel");
     };
     const auto retired = [&] {
         require(!visible_label(setup_screen, session_password) &&
                     !visible_label(setup_screen, "PRD-Setup-A1B2") &&
-                    count_colour(pixels, light) < 1000,
+                    !visible_label(setup_screen, "http://192.168.4.1") && !has_qr_edge(),
                 "the previous network, password and QR are gone in the first frame");
     };
     const auto failure_copy_hidden = [&] {

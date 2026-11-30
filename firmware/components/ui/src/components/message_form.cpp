@@ -245,15 +245,14 @@ void MessageForm::set_statement(const text::TextId title, const text::TextId exp
     lv_obj_update_layout(explanation_);
 
     const std::int32_t title_height = lv_obj_get_height(title_);
-    const std::int32_t explanation_y =
-        theme::kMessageTitleY + title_height + theme::kMessageExplanationGap;
-    lv_obj_set_y(explanation_, explanation_y);
+    explanation_y_ = theme::kMessageTitleY + title_height + theme::kMessageExplanationGap;
+    lv_obj_set_y(explanation_, explanation_y_);
 
     // The same discipline the provisioning rows follow: measure the consequence rather than
     // predict it, against the bounds this composition actually has. The ceiling is §7's content
     // area — "all content shall remain inside canvas.inset" — and not the 240 px panel, so a
     // statement that would touch the display edge is reported even though it would still draw.
-    const std::int32_t bottom = explanation_y + lv_obj_get_height(explanation_);
+    const std::int32_t bottom = explanation_y_ + lv_obj_get_height(explanation_);
     if (bottom > theme::kCanvasContent.bottom()) {
         diagnostics::log(diagnostics::LogLevel::Warning, kTag,
                          std::string{subject} + " is taller than the content area (" +
@@ -400,6 +399,13 @@ void MessageForm::paint(const std::int32_t level) {
     lv_obj_set_style_line_opa(outline_[0], scaled(level, 1.0), LV_PART_MAIN);
     for (std::size_t i = 1; i < outline_.size(); ++i) {
         lv_obj_set_style_line_opa(outline_[i], scaled(level, 1.0 - mix_), LV_PART_MAIN);
+    }
+}
+
+void MessageForm::offset_explanation(const std::int32_t offset_y) {
+    const auto y = explanation_y_ + offset_y;
+    if (lv_obj_get_style_y(explanation_, LV_PART_MAIN) != y) {
+        lv_obj_set_y(explanation_, y);
     }
 }
 

@@ -358,10 +358,16 @@ void apply(const app_model::Presentation& presentation) {
         ++g_report.operational;
         annotate(nullptr);
         if (g_applied.returning_to_printer) {
-            // The cue has no operational geometry. Start with the family's neutral form
-            // and the new truthful copy, without resurfacing hidden demo geometry.
+            // The waiting cue has no operational geometry. Keep the moving neutral form,
+            // but for the new absence copy use its settled rows from the first frame.
+            // Sweeping that row up from the ordinary ETA position crosses the rising arc.
+            const bool no_readings =
+                presentation.subject == app_model::SubjectState::Printing &&
+                presentation.subject_condition == app_model::SubjectCondition::None &&
+                presentation.confidence == app_model::Confidence::Current &&
+                !presentation.progress.known && !presentation.remaining.known;
             g_operational.resume_from_form(
-                {scene::kEnergyReady, 0, theme::opacity(theme::Opacity::Full)});
+                {scene::kEnergyReady, 0, theme::opacity(theme::Opacity::Full)}, no_readings);
         } else if (g_observation_lost.visible()) {
             const auto& painted = g_observation_lost.painted_phase();
             g_operational.resume_from_form(

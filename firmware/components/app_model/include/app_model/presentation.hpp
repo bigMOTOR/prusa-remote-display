@@ -130,6 +130,8 @@ struct Presentation {
     ProvisioningPhase provisioning{ProvisioningPhase::Inactive};
     PrinterValidationFailure setup_failure{};
     SetupReopenReason setup_reopen_reason{SetupReopenReason::None};
+    // A repeated genuine AP failure is new visible feedback even when the cause is unchanged.
+    std::uint32_t setup_ap_failure_generation{0};
 
     // R8's candidate printer configuration, projected — owner ruling D-4, 2026-08-16.
     //

@@ -101,11 +101,10 @@ inline double record_enclosure(const OperationalPose& current, const Operational
 
 class OperationalMotion {
   public:
-    void resume_from_form(const FormPosition form) {
-        // New truthful copy begins in the family's existing neutral centre stack, never
-        // in a hidden previous state's outcome/unknown layout. The shared motion carries
-        // it to the current state's reviewed endpoint. No second timing or font is added.
-        current_ = operational_pose(OperationalContent{}, false, false);
+    void resume_from_form(const FormPosition form, const bool unknown_progress_layout = false) {
+        // Seed the neutral centre stack unless the post-demo absence copy needs its
+        // settled clearance immediately. No hidden previous state's layout is reused.
+        current_ = operational_pose(OperationalContent{}, false, unknown_progress_layout);
         current_.values[OperationalPose::EnergyField] = form.energy;
         current_.values[OperationalPose::BodyEnergy] = form.energy;
         current_.values[OperationalPose::CycleTreatmentAlpha] =

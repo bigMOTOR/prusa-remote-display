@@ -165,6 +165,7 @@ class ProvisioningScene {
     // own object, so statements leave the setup-session layout alone.
     void draw_statement(text::TextId title, text::TextId message, text::MessageTone tone,
                         std::string_view subject);
+    void draw_reopen(app_model::SetupReopenReason reason, std::uint32_t ap_failure_generation);
 
     // Hides the session composition while a statement owns the canvas, and clears the credential
     // it was drawing. The retained session survives, so the rows and the code come back when the
@@ -224,6 +225,7 @@ class ProvisioningScene {
     bool phase_seen_{false};
     bool recovery_layout_{false};
     app_model::SetupReopenReason reopen_reason_{app_model::SetupReopenReason::None};
+    std::uint32_t setup_ap_failure_generation_{0};
     // One clock moves the intact QR and manual fields on the first recovery entry.
     HoldClock recovery_entry_clock_{};
     std::int32_t recovery_progress_{LV_BEZIER_VAL_MAX};

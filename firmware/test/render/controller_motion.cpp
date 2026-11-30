@@ -678,7 +678,52 @@ int main(int argc, char** argv) {
                 check_reading();
                 const auto prefix = has_progress ? "/return-live" : "/return-no-progress";
                 save(out + prefix + "-first.rgb565");
-                advance_visible(1100, false);
+                if (has_progress) {
+                    advance_visible(1100, false);
+                } else {
+                    // Inspect native RGB565 rather than assuming the layout boxes agree.
+                    // With the label temporarily suppressed, its full area plus a one-pixel
+                    // border must be free of other ink, including an occluded ring stroke.
+                    const auto assert_clearance = [&] {
+                        auto* action = label_named(lv_screen_active(), "Progress unavailable");
+                        require(action != nullptr, "missing-progress text is present");
+                        lv_area_t box{};
+                        lv_obj_get_coords(action, &box);
+                        const auto complete = pixels;
+                        lv_obj_add_flag(action, LV_OBJ_FLAG_HIDDEN);
+                        lv_refr_now(nullptr);
+                        const auto paper =
+                            lv_color_to_u16(ui::theme::colour(ui::theme::Colour::Background));
+                        std::size_t letters = 0;
+                        for (auto y = box.y1 - 1; y <= box.y2 + 1; ++y) {
+                            for (auto x = box.x1 - 1; x <= box.x2 + 1; ++x) {
+                                const auto i = y * kWidth + x;
+                                require(pixels[i] == paper,
+                                        "returning to Printing absence copy clears arc by a pixel");
+                                letters += static_cast<std::size_t>(complete[i] != pixels[i]);
+                            }
+                        }
+                        lv_obj_remove_flag(action, LV_OBJ_FLAG_HIDDEN);
+                        lv_refr_now(nullptr);
+                        require(letters > 10 && complete == pixels,
+                                "absence glyphs were painted and the probe leaves pixels intact");
+                    };
+                    assert_clearance();
+                    const auto first_arc = accent_pixels();
+                    for (unsigned ms = 0; ms < 1100;) {
+                        const auto elapsed = std::min(ms < 550 ? 550 - ms : 1100 - ms, 16U);
+                        tick(elapsed);
+                        ms += elapsed;
+                        check_reading();
+                        assert_clearance();
+                        if (ms == 550) {
+                            require(accent_pixels() != first_arc,
+                                    "post-demo absence does not freeze the moving arc");
+                            save(out + prefix + "-middle.rgb565");
+                        }
+                    }
+                    std::puts("PASS all 71 no-progress handover frames have clear, truthful copy");
+                }
                 check_reading();
                 save(out + prefix + "-settled.rgb565");
                 std::printf("delayed live progress=%s: true reading visible first and settled\n",

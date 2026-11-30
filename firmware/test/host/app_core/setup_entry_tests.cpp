@@ -329,16 +329,22 @@ TEST(SetupEntryTests, RepeatedDeliberateFailuresKeepTheCauseUntilASuccessfulRetr
     bench.session_discarded = false;
     ASSERT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::AccessPointUnavailable);
     EXPECT_EQ(bench.during_start, failed);
-    EXPECT_EQ(bench.displayed.size(), 1U);
+    ASSERT_EQ(bench.displayed.size(), 2U);
+    const auto failed_again = bench.displayed.back();
+    EXPECT_EQ(failed_again.layer, failed.layer);
+    EXPECT_EQ(failed_again.provisioning, failed.provisioning);
+    EXPECT_EQ(failed_again.setup_reopen_reason, failed.setup_reopen_reason);
+    EXPECT_NE(failed_again.setup_ap_failure_generation, failed.setup_ap_failure_generation);
     EXPECT_TRUE(bench.session_discarded);
     EXPECT_FALSE(bench.session_submitted);
 
     bench.access_point_start_succeeds = true;
     ASSERT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::Started);
-    EXPECT_EQ(bench.during_start, failed);
-    ASSERT_EQ(bench.displayed.size(), 2U);
+    EXPECT_EQ(bench.during_start, failed_again);
+    ASSERT_EQ(bench.displayed.size(), 3U);
     EXPECT_EQ(bench.displayed.back().provisioning, ProvisioningPhase::SetupActive);
     EXPECT_EQ(bench.displayed.back().setup_reopen_reason, SetupReopenReason::None);
+    EXPECT_EQ(bench.displayed.back().setup_ap_failure_generation, 0U);
     EXPECT_TRUE(bench.session_submitted);
 }
 

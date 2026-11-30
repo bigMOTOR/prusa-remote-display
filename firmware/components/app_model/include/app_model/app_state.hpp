@@ -165,6 +165,8 @@ struct AppState {
     ProvisioningPhase provisioning{ProvisioningPhase::Inactive};
     PrinterValidationFailure setup_failure{};
     SetupReopenReason setup_reopen_reason{SetupReopenReason::None};
+    // A repeated genuine AP failure is new visible feedback even when the cause is unchanged.
+    std::uint32_t setup_ap_failure_generation{0};
     ModalSurface modal_surface{ModalSurface::None};
 
     // The facts. device_operation below is derived from these three by the

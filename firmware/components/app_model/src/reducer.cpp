@@ -1089,6 +1089,7 @@ bool apply(AppState& state, const Event& event, const Timestamp now) {
         state.provisioning = ProvisioningPhase::SetupRequired;
         state.setup_failure = {};
         state.setup_reopen_reason = SetupReopenReason::AccessPointStartFailed;
+        ++state.setup_ap_failure_generation;
         return true;
     }
 
