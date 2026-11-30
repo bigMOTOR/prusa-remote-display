@@ -584,7 +584,7 @@ void ProvisioningScene::layout_session(const bool recovery) {
 void ProvisioningScene::draw_statement(const text::TextId title, const text::TextId message,
                                        const text::MessageTone tone,
                                        const std::string_view subject) {
-    show_setup_title_at_entry_ = false;
+    show_setup_details_at_entry_ = false;
     if (reopen_reason_ != app_model::SetupReopenReason::None) {
         reopen_reason_ = app_model::SetupReopenReason::None;
         phase_running_ = false;
@@ -673,7 +673,7 @@ void ProvisioningScene::draw_reopen(const app_model::SetupReopenReason reason,
 
     reopen_reason_ = reason;
     setup_ap_failure_generation_ = ap_failure_generation;
-    show_setup_title_at_entry_ = false;
+    show_setup_details_at_entry_ = false;
     phase_ = app_model::ProvisioningPhase::SetupRequired;
     phase_seen_ = true;
     clock_.clear();
@@ -737,7 +737,8 @@ void ProvisioningScene::hide_session() {
     lv_obj_add_flag(action_, LV_OBJ_FLAG_HIDDEN);
 }
 
-void ProvisioningScene::apply(const app_model::Presentation& presentation) {
+void ProvisioningScene::apply(const app_model::Presentation& presentation,
+                              const bool show_setup_details) {
     if (title_ == nullptr) {
         return;
     }
@@ -863,6 +864,8 @@ void ProvisioningScene::apply(const app_model::Presentation& presentation) {
     // and there is nothing to undo — which is also why a revert cannot silently reintroduce the
     // wrap this scene's comments spend so long measuring.
     const bool returning_from_statement = statement_;
+    show_setup_details_at_entry_ = phase == app_model::ProvisioningPhase::SetupActive &&
+                                   (show_setup_details_at_entry_ || show_setup_details);
     if (statement_) {
         statement_ = false;
         if (reopen_reason_ != SetupReopenReason::None) {
@@ -891,9 +894,6 @@ void ProvisioningScene::apply(const app_model::Presentation& presentation) {
         show_session();
     }
 
-    if (phase != app_model::ProvisioningPhase::SetupActive) {
-        show_setup_title_at_entry_ = false;
-    }
     const bool failed = phase == app_model::ProvisioningPhase::SetupFailed;
     const bool checking = phase == app_model::ProvisioningPhase::ValidatingConfiguration;
     const bool checking_entering =
@@ -1117,8 +1117,8 @@ void ProvisioningScene::clear_session() {
     apply_qr();
 }
 
-void ProvisioningScene::set_visible(const bool visible, const bool returning_from_demo) {
-    show_setup_title_at_entry_ = returning_from_demo;
+void ProvisioningScene::set_visible(const bool visible) {
+    show_setup_details_at_entry_ = false;
     if (root_ == nullptr) {
         return;
     }
@@ -1191,21 +1191,24 @@ void ProvisioningScene::paint_session(const std::int32_t level) {
     const auto title_level = (recovery_layout_ || checking)
                                  ? (phase_running_ ? phase_level_ : full)
                                  : (phase_running_ ? std::min(level, phase_level_) : level);
-    const auto setup_title_level = show_setup_title_at_entry_ ? full : title_level;
+    // A successful manual open and a return from demo share the same first readable
+    // offer. Credential presence is still gated by the active phase and real session.
+    const auto setup_title_level = show_setup_details_at_entry_ ? full : title_level;
     theme::apply_text_level(title_, theme::Opacity::Full, setup_title_level);
     theme::apply_text_level(action_, theme::Opacity::Full, title_level);
 
-    auto exchange_level = session_level;
+    const auto row_text_level = show_setup_details_at_entry_ ? full : session_level;
+    auto exchange_level = row_text_level;
     if (recovery_entry_clock_.armed) {
         exchange_level = recovery_progress_ < kManualReflow
-                             ? lv_map(recovery_progress_, 0, kManualFadeOutEnd, session_level, 0)
+                             ? lv_map(recovery_progress_, 0, kManualFadeOutEnd, row_text_level, 0)
                              : lv_map(recovery_progress_, kManualFadeInStart, kRecoveryProgressEnd,
-                                      0, session_level);
+                                      0, row_text_level);
     }
     for (std::size_t index = 0; index < kRowCount; ++index) {
         Row& current = rows_[index];
         const auto row_level =
-            index == static_cast<std::size_t>(RowIndex::Network) ? session_level : exchange_level;
+            index == static_cast<std::size_t>(RowIndex::Network) ? row_text_level : exchange_level;
         theme::apply_text_level(current.caption, theme::Opacity::Full, row_level);
         theme::apply_text_level(current.value, theme::Opacity::Full, row_level);
     }
@@ -1276,7 +1279,6 @@ bool ProvisioningScene::step(const bool panel_visible, const std::uint32_t now) 
         if (panel_visible && elapsed >= theme::kOperationalMotionMs) {
             running_ = false;
             level_ = theme::opacity(theme::Opacity::Full);
-            show_setup_title_at_entry_ = false;
         } else {
             level_ = static_cast<std::int32_t>(
                 std::lround(entry_progress(elapsed) * theme::opacity(theme::Opacity::Full)));

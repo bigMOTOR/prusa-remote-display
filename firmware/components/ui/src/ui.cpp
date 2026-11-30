@@ -416,6 +416,11 @@ void wait_and_apply(const std::uint32_t wait_ms) {
     // queue, which would make submit() report supersessions that never happened.
     (void)envelope;
 #else
+    // AP startup publishes the session before SetupActive. Either can arrive while the
+    // render task is blocked in xQueueReceive(), after its initial session drain.
+    if (controller::entering_readable_setup(envelope.presentation)) {
+        drain_setup_session();
+    }
     controller::apply(envelope.presentation);
     g_pending_revision = envelope.revision;
     g_pending_flush_floor = panel::statistics().completed;

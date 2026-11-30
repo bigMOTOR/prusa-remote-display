@@ -12,6 +12,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "../host/support/fake_key_value.hpp"
 #include "../host/support/state_builders.hpp"
@@ -388,17 +389,97 @@ int main(int argc, char** argv) {
                 duration -= step;
             }
         };
+        // Isolate the pixels contributed by a literal label. Object presence alone can
+        // pass while all of its RGB565 glyphs are transparent.
+        const auto glyph_pixels = [&](const char* text) {
+            auto* label = label_named(lv_screen_active(), text);
+            require(label != nullptr, "first frame contains the exact current label");
+            const auto complete = pixels;
+            lv_obj_add_flag(label, LV_OBJ_FLAG_HIDDEN);
+            lv_refr_now(display);
+            std::vector<std::pair<std::size_t, std::uint16_t>> ink;
+            for (std::size_t index = 0; index < pixels.size(); ++index) {
+                const auto pixel = complete[index];
+                if (pixels[index] != pixel && ((pixel >> 11) & 31U) >= 16U &&
+                    ((pixel >> 5) & 63U) >= 32U && (pixel & 31U) >= 16U) {
+                    ink.emplace_back(index, pixel);
+                }
+            }
+            lv_obj_remove_flag(label, LV_OBJ_FLAG_HIDDEN);
+            lv_refr_now(display);
+            require(ink.size() > 10 && pixels == complete,
+                    "expected label has bright RGB565 glyphs on this frame");
+            return ink;
+        };
+        const auto live_ink = [&](const char* reading, const char* estimate) {
+            return std::array{glyph_pixels(reading), glyph_pixels("%"), glyph_pixels(estimate)};
+        };
+        const auto setup_ink = [&] {
+            return std::array{glyph_pixels("Join this network"), glyph_pixels("PRD-Setup-A1B2"),
+                              glyph_pixels("http://192.168.4.1"), glyph_pixels("Wq7mK2xP9tLr")};
+        };
+        // An unobstructed corner of the QR quiet zone, in the frozen setup layout.
+        const auto qr_corner = [&] {
+            return pixels[ui::theme::kCanvasContent.y * kWidth + ui::theme::kCanvasContent.right() -
+                          1];
+        };
+
         ui::SetupSession fixture;
         (void)fixture.ssid.assign("PRD-Setup-A1B2");
         (void)fixture.password.assign("Wq7mK2xP9tLr");
         (void)fixture.url.assign("http://192.168.4.1");
-        ui::controller::set_setup_session(fixture);
         auto setup = app_model::project(prd::test::booted_device());
         setup.layer = app_model::PresentationLayer::RecoveryOrProvisioning;
         setup.provisioning = app_model::ProvisioningPhase::SetupActive;
+
+        auto old_session = fixture;
+        (void)old_session.ssid.assign("PRD-Setup-OLD1");
+        (void)old_session.password.assign("OldNetwork12");
+        (void)old_session.url.assign("http://192.168.5.1");
+        ui::controller::set_setup_session(old_session);
+        require(!ui::controller::entering_readable_setup(setup),
+                "cold setup does not request the deliberate-entry first-frame shortcut");
         settle(setup);
+        require(labels().count("OldNetwork12") == 1, "the preceding setup session was real");
+        ui::controller::clear_setup_session();
+        settle(states[0]);
+        require(states[0].subject == app_model::SubjectState::Ready &&
+                    ui::controller::report().scene == "operational" && accent_pixel_count() > 0,
+                "manual setup starts from the current Ready arc");
+        const auto pending_ready = pixels;
+        ui::controller::set_setup_session(fixture);
+        tick(0);
+        require(
+            pixels == pending_ready && labels().count("Wq7mK2xP9tLr") == 0,
+            "a queued session before SetupActive leaves the pending Ready frame byte-identical");
+
+        require(ui::controller::entering_readable_setup(setup),
+                "manual success requests a post-wake session drain before rendering");
+        ui::controller::apply(setup);
+        tick(0);
+        const auto manual_first = pixels;
+        const auto manual_ink = setup_ink();
+        const auto current_labels = labels();
+        require(current_labels.count("PRD-Setup-OLD1") == 0 &&
+                    current_labels.count("OldNetwork12") == 0 &&
+                    current_labels.count("http://192.168.5.1") == 0,
+                "the successful first frame cannot carry credentials from an older session");
+        require(qr_corner() == background, "manual setup QR begins at zero opacity");
+        save(out + "/setup-phase-manual-open-first.rgb565");
+        tick(550);
+        const auto middle_qr = qr_corner();
+        require(middle_qr != background && setup_ink() == manual_ink,
+                "the QR appears while all manual setup glyphs hold their first-frame pixels");
+        save(out + "/setup-phase-manual-open-middle.rgb565");
+        tick(550);
+        require(qr_corner() != middle_qr && setup_ink() == manual_ink && !tick(16),
+                "the manual setup QR settles without moving or dimming the credentials");
+        save(out + "/setup-phase-manual-open-settled.rgb565");
+        std::printf("PASS manual setup first-frame title, SSID, address and password: "
+                    "%zu/%zu/%zu/%zu bright glyph pixels\n",
+                    manual_ink[0].size(), manual_ink[1].size(), manual_ink[2].size(),
+                    manual_ink[3].size());
         verify_marker(false);
-        require(labels().count("PRD-Setup-A1B2") == 1, "setup fixture is genuinely visible");
 
         validation::UserDemo demo;
         require(demo.start(at(0)), "demo starts");
@@ -486,16 +567,45 @@ int main(int argc, char** argv) {
         require(!demo.expired(at(30999)) && demo.expired(at(31000)),
                 "demo marker remains until the finite endpoint");
         demo.stop();
-        ui::controller::apply(states[2]);
+        DemoPort warm_port(true);
+        warm_port.start_demo();
+        warm_port.advance(28000);
+        tick(0);
+        advance_visible(1100, true);
+        const auto fresh_body = validation::status_timeline_step_at(8).body;
+        const auto observed =
+            validation::apply_status_body(warm_port.live, fresh_body, at(30500), {1, 1});
+        require(observed.decoded == prusalink::DecodeError::None && observed.mutated &&
+                    observed.job_reported && labels().count("78") == 0,
+                "fresh decoded 78% stays off the synthetic panel until demo ends");
+        warm_port.advance(31000);
+        require(!warm_port.setup_open() &&
+                    warm_port.state().demo_return == app_model::DemoReturnPhase::None,
+                "a recent current reading bypasses the waiting card on timed exit");
         tick(0);
         verify_marker(false);
+        const auto warm_ink = live_ink("78", "15m left");
         save(out + "/post-demo-monitoring-first.rgb565");
-        const auto monitoring_entry = digest();
+        const auto monitoring_arc = accent_pixels();
         advance_visible(550, false);
-        require(digest() != monitoring_entry, "demo-to-monitoring uses operational motion");
+        require(accent_pixels() != monitoring_arc && live_ink("78", "15m left") == warm_ink,
+                "immediate 78% stays readable as the operational arc moves");
+        save(out + "/post-demo-monitoring-middle.rgb565");
         advance_visible(550, false);
-        require(labels().count("Printing") == 1, "current operational view can resume");
+        require(labels().count("Printing") == 1 && live_ink("78", "15m left") == warm_ink,
+                "immediate 78% and its estimate have their exact settled glyph pixels at +0 ms");
         save(out + "/post-demo-monitoring.rgb565");
+        const auto warm_settled = pixels;
+        settle(states[0]);
+        settle(app_model::project(warm_port.state()));
+        require(pixels == warm_settled,
+                "immediate return settles at the ordinary Printing endpoint");
+        std::printf("PASS immediate 78%%: %zu digit and %zu unit pixels present from +0 ms\n",
+                    warm_ink[0].size(), warm_ink[1].size());
+
+        // The unconfigured demo retains its setup AP. Restore the same session and
+        // compare both return frames with the manual successful open above.
+        ui::controller::set_setup_session(fixture);
 
         settle(setup);
         const auto setup_rest = digest();
@@ -522,6 +632,8 @@ int main(int argc, char** argv) {
             tick(0);
             verify_marker(false);
             const auto setup_entry = digest();
+            require(pixels == manual_first && setup_ink() == manual_ink,
+                    "demo exits use the identical readable manual-open first RGB565 frame");
             if (timed) {
                 require(setup_entry == setup_first,
                         "timeout and short press restore the exact same first setup frame");
@@ -534,7 +646,10 @@ int main(int argc, char** argv) {
                         lv_obj_get_style_text_opa(setup_title, LV_PART_MAIN) == LV_OPA_COVER,
                     "setup return title is readable immediately");
             advance_visible(550, false);
-            require(digest() != setup_entry, "demo-to-setup has visible production entry motion");
+            require(digest() != setup_entry && setup_ink() == manual_ink &&
+                        qr_corner() == middle_qr,
+                    "demo-to-setup preserves the same smooth QR-only appearance");
+            save(out + prefix + "-middle.rgb565");
             advance_visible(550, false);
             const auto information = labels();
             require(port.setup_open() && information.count("PRD-Setup-A1B2") == 1 &&
@@ -547,6 +662,40 @@ int main(int argc, char** argv) {
                         static_cast<unsigned long long>(setup_first),
                         static_cast<unsigned long long>(digest()));
         }
+
+        // Exercise a rapid failed-then-successful reopen with the consumer seeing phase
+        // first. This also protects the view if the session mailbox cannot be drained yet.
+        auto reopen = setup;
+        reopen.provisioning = app_model::ProvisioningPhase::SetupRequired;
+        reopen.setup_reopen_reason = app_model::SetupReopenReason::AccessPointStartFailed;
+        ui::controller::clear_setup_session();
+        ui::controller::apply(reopen);
+        tick(0);
+        const auto check_no_setup_credential = [&] {
+            const auto visible = labels();
+            require(visible.count("Wq7mK2xP9tLr") == 0 && visible.count("OldNetwork12") == 0 &&
+                        visible.count("PRD-Setup-A1B2") == 0 &&
+                        visible.count("http://192.168.4.1") == 0 && qr_corner() == background,
+                    "clear and phase-first delivery never reveal an expired credential or QR");
+        };
+        check_no_setup_credential();
+        require(ui::controller::entering_readable_setup(setup),
+                "a successful retry also requests a post-wake session drain");
+        ui::controller::apply(setup);
+        tick(0);
+        check_no_setup_credential();
+        ui::controller::set_setup_session(fixture);
+        tick(0);
+        require(pixels == manual_first && setup_ink() == manual_ink,
+                "late credentials after an immediate retry produce the same usable first frame");
+        advance_visible(1100, false);
+        ui::controller::clear_setup_session();
+        reopen.setup_reopen_reason = app_model::SetupReopenReason::SessionExpired;
+        ui::controller::apply(reopen);
+        tick(0);
+        check_no_setup_credential();
+        std::puts(
+            "PASS rapid retry, phase-first arrival and immediate expiry keep credentials safe");
 
         require(demo.start(at(40000)), "second demo starts cleanly");
         const auto restarted = demo.advance(at(40000));
@@ -653,7 +802,7 @@ int main(int argc, char** argv) {
                 }
                 constexpr std::string_view with_progress =
                     R"({"printer":{"state":"PRINTING","temp_nozzle":215,"temp_bed":60},)"
-                    R"("job":{"id":173,"progress":78,"time_remaining":900}})";
+                    R"("job":{"id":173,"progress":63,"time_remaining":720}})";
                 constexpr std::string_view without_progress =
                     R"({"printer":{"state":"PRINTING","temp_nozzle":215,"temp_bed":60},)"
                     R"("job":{"id":173}})";
@@ -669,8 +818,8 @@ int main(int argc, char** argv) {
                     require(ink.count("Printing") == 1 && ink.count("Returning to printer…") == 0 &&
                                 reading.progress.known == has_progress &&
                                 ink.count("Progress unavailable") == (has_progress ? 0U : 1U) &&
-                                ink.count("78") == (has_progress ? 1U : 0U) &&
-                                ink.count("15m left") == (has_progress ? 1U : 0U),
+                                ink.count("63") == (has_progress ? 1U : 0U) &&
+                                ink.count("12m left") == (has_progress ? 1U : 0U),
                             "first and settled live ink say exactly what the status body supplies");
                 };
                 tick(0);
@@ -679,7 +828,25 @@ int main(int argc, char** argv) {
                 const auto prefix = has_progress ? "/return-live" : "/return-no-progress";
                 save(out + prefix + "-first.rgb565");
                 if (has_progress) {
-                    advance_visible(1100, false);
+                    const auto delayed_ink = live_ink("63", "12m left");
+                    const auto first_arc = accent_pixels();
+                    advance_visible(550, false);
+                    require(accent_pixels() != first_arc &&
+                                live_ink("63", "12m left") == delayed_ink,
+                            "delayed 63% stays painted as the arc moves");
+                    save(out + prefix + "-middle.rgb565");
+                    advance_visible(550, false);
+                    require(
+                        live_ink("63", "12m left") == delayed_ink,
+                        "delayed 63% and its estimate have exact settled glyph pixels at +0 ms");
+                    const auto settled_live = pixels;
+                    settle(states[0]);
+                    settle(app_model::project(port.state()));
+                    require(pixels == settled_live,
+                            "delayed return settles at the ordinary Printing endpoint");
+                    std::printf(
+                        "PASS delayed 63%%: %zu digit and %zu unit pixels present from +0 ms\n",
+                        delayed_ink[0].size(), delayed_ink[1].size());
                 } else {
                     // Inspect native RGB565 rather than assuming the layout boxes agree.
                     // With the label temporarily suppressed, its full area plus a one-pixel
@@ -727,7 +894,7 @@ int main(int argc, char** argv) {
                 check_reading();
                 save(out + prefix + "-settled.rgb565");
                 std::printf("delayed live progress=%s: true reading visible first and settled\n",
-                            has_progress ? "78%, 15m left" : "absent");
+                            has_progress ? "63%, 12m left" : "absent");
             } else {
                 app_model::ConnectionObservation timeout;
                 timeout.phase = app_model::ConnectionPhase::PrinterUnavailable;

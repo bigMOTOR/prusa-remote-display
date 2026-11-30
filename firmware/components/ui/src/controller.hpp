@@ -73,6 +73,9 @@ void paint_demo_marker(const lv_area_t& area, std::uint8_t* pixels);
 // owner intact and adds no parallel policy.
 void note_panel_visible(bool visible);
 
+// A first readable setup offer needs its session drained before apply() can draw.
+[[nodiscard]] bool entering_readable_setup(const app_model::Presentation& presentation);
+
 // Hands the provisioning composition its session credential — Milestone 3.6.
 //
 // SEPARATE FROM apply() BECAUSE Presentation STRUCTURALLY CANNOT CARRY IT: a presentation

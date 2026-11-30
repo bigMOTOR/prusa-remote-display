@@ -176,9 +176,9 @@ void annotate([[maybe_unused]] const app_model::Presentation* const presentation
 // rather than "hide the old, show the new" so that two scenes can never both be
 // visible — including after a build failure, where the old scene's pointer might be
 // the only valid one.
-void show_only(const Scene scene, const bool demo_to_setup = false) {
+void show_only(const Scene scene) {
     g_operational.set_visible(scene == Scene::Operational);
-    g_provisioning.set_visible(scene == Scene::Provisioning, demo_to_setup);
+    g_provisioning.set_visible(scene == Scene::Provisioning);
     g_factory_reset.set_visible(scene == Scene::FactoryReset);
     g_firmware_update.set_visible(scene == Scene::FirmwareUpdate);
     g_access.set_visible(scene == Scene::Access);
@@ -339,12 +339,7 @@ void apply(const app_model::Presentation& presentation) {
 
     if (delta.scene || !g_has_applied) {
         ++g_report.scene_changes;
-        const bool demo_to_setup =
-            marker_was_visible && selected == Scene::Provisioning &&
-            presentation.provisioning == app_model::ProvisioningPhase::SetupActive &&
-            presentation.device_fault == app_model::DeviceFaultReason::None &&
-            !presentation.update_notice && presentation.ota_phase != app_model::OtaPhase::Failed;
-        show_only(selected, demo_to_setup);
+        show_only(selected);
         g_scene = selected;
         g_report.scene = log_label(selected);
 
@@ -357,17 +352,23 @@ void apply(const app_model::Presentation& presentation) {
     if (selected == Scene::Operational) {
         ++g_report.operational;
         annotate(nullptr);
-        if (g_applied.returning_to_printer) {
-            // The waiting cue has no operational geometry. Keep the moving neutral form,
-            // but for the new absence copy use its settled rows from the first frame.
-            // Sweeping that row up from the ordinary ETA position crosses the rising arc.
-            const bool no_readings =
-                presentation.subject == app_model::SubjectState::Printing &&
-                presentation.subject_condition == app_model::SubjectCondition::None &&
-                presentation.confidence == app_model::Confidence::Current &&
-                !presentation.progress.known && !presentation.remaining.known;
+        const bool current_printing =
+            presentation.subject == app_model::SubjectState::Printing &&
+            presentation.subject_condition == app_model::SubjectCondition::None &&
+            presentation.confidence == app_model::Confidence::Current;
+        const bool current_progress = current_printing && presentation.progress.known;
+        if (g_applied.returning_to_printer ||
+            (marker_was_visible && !presentation.user_demo && current_progress)) {
+            // Start with the live reading stack and a moving neutral form. The absence copy
+            // needs its separate settled rows so it clears the rising arc.
+            auto layout = scene::ResumeLayout::Neutral;
+            if (current_progress) {
+                layout = scene::ResumeLayout::PrintingWithProgress;
+            } else if (current_printing && !presentation.remaining.known) {
+                layout = scene::ResumeLayout::PrintingWithoutReadings;
+            }
             g_operational.resume_from_form(
-                {scene::kEnergyReady, 0, theme::opacity(theme::Opacity::Full)}, no_readings);
+                {scene::kEnergyReady, 0, theme::opacity(theme::Opacity::Full)}, layout);
         } else if (g_observation_lost.visible()) {
             const auto& painted = g_observation_lost.painted_phase();
             g_operational.resume_from_form(
@@ -394,7 +395,7 @@ void apply(const app_model::Presentation& presentation) {
     } else if (selected == Scene::Provisioning) {
         ++g_report.provisioning;
         annotate(nullptr);
-        g_provisioning.apply(presentation);
+        g_provisioning.apply(presentation, entering_readable_setup(presentation));
     } else if (selected == Scene::FactoryReset) {
         ++g_report.factory_reset;
         annotate(nullptr);
@@ -493,6 +494,26 @@ void apply(const app_model::Presentation& presentation) {
 
 void note_panel_visible(const bool visible) {
     g_panel_visible = visible;
+}
+
+bool entering_readable_setup(const app_model::Presentation& presentation) {
+    using namespace app_model;
+    if (!g_has_applied || presentation.provisioning != ProvisioningPhase::SetupActive ||
+        select(presentation) != Scene::Provisioning ||
+        presentation.device_fault != DeviceFaultReason::None ||
+        presentation.device_operation == DeviceOperation::RecoveryMode ||
+        presentation.update_notice || presentation.ota_phase == OtaPhase::Failed) {
+        return false;
+    }
+    // A cold start has no preceding monitoring view, demo marker or reopen cue. Its
+    // regular offer, as well as detours away from an active offer, keeps its entry.
+    const bool opening_from_monitoring =
+        g_applied.provisioning == ProvisioningPhase::Inactive &&
+        (g_applied.layer == PresentationLayer::SubjectPresentation ||
+         g_applied.layer == PresentationLayer::AccessCondition);
+    return opening_from_monitoring || g_applied.user_demo ||
+           g_applied.setup_reopen_reason != SetupReopenReason::None ||
+           g_applied.device_operation == DeviceOperation::RecoveryMode;
 }
 
 void set_setup_session(const SetupSession& session) {
