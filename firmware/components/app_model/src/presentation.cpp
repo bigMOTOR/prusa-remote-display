@@ -404,7 +404,7 @@ Presentation project(const AppState& state) {
     view.boot_phase = state.boot.phase;
     view.provisioning = state.provisioning;
     view.setup_failure = state.setup_failure;
-    view.setup_reopen_available = state.setup_reopen_available;
+    view.setup_reopen_reason = state.setup_reopen_reason;
     view.access_condition = state.access_condition;
     view.acquiring_connection = initial_acquisition_in_progress(state);
     view.modal_surface = state.modal_surface;
@@ -489,7 +489,7 @@ bool operator==(const Presentation& lhs, const Presentation& rhs) {
         lhs.device_fault != rhs.device_fault || lhs.device_operation != rhs.device_operation ||
         lhs.boot_phase != rhs.boot_phase || lhs.provisioning != rhs.provisioning ||
         lhs.setup_failure != rhs.setup_failure ||
-        lhs.setup_reopen_available != rhs.setup_reopen_available ||
+        lhs.setup_reopen_reason != rhs.setup_reopen_reason ||
         lhs.access_condition != rhs.access_condition || lhs.modal_surface != rhs.modal_surface ||
         lhs.ready_withheld != rhs.ready_withheld || lhs.user_demo != rhs.user_demo ||
         lhs.returning_to_printer != rhs.returning_to_printer ||

@@ -408,11 +408,11 @@ void apply_configuration(AppState& state, const ConfigurationObservation& observ
     if (observation.status == ConfigurationStatus::Missing) {
         state.provisioning = ProvisioningPhase::SetupRequired;
         state.setup_failure = {};
-        state.setup_reopen_available = false;
+        state.setup_reopen_reason = SetupReopenReason::None;
     } else if (observation.status == ConfigurationStatus::Valid) {
         state.provisioning = ProvisioningPhase::Inactive;
         state.setup_failure = {};
-        state.setup_reopen_available = false;
+        state.setup_reopen_reason = SetupReopenReason::None;
     }
 }
 
@@ -1062,15 +1062,16 @@ bool apply(AppState& state, const Event& event, const Timestamp now) {
         return true;
 
     case EventType::ProvisioningPhaseObserved:
-        // An opened setup session can expire even if nothing was submitted. A direct
-        // SetupRequired observation is not expiry. Keep the cue until a new AP is up.
-        state.setup_reopen_available =
-            event.provisioning.phase == ProvisioningPhase::SetupRequired &&
-            (state.setup_reopen_available ||
-             (event.provisioning.session_expired &&
-              (state.provisioning == ProvisioningPhase::SetupActive ||
-               state.provisioning == ProvisioningPhase::SetupFailed ||
-               state.provisioning == ProvisioningPhase::ValidatingConfiguration)));
+        // SetupRequired also announces an attempt before its outcome is known. Keep
+        // the last cause until the attempt succeeds or resolves to another phase.
+        if (event.provisioning.phase != ProvisioningPhase::SetupRequired) {
+            state.setup_reopen_reason = SetupReopenReason::None;
+        } else if (event.provisioning.session_expired &&
+                   (state.provisioning == ProvisioningPhase::SetupActive ||
+                    state.provisioning == ProvisioningPhase::SetupFailed ||
+                    state.provisioning == ProvisioningPhase::ValidatingConfiguration)) {
+            state.setup_reopen_reason = SetupReopenReason::SessionExpired;
+        }
         state.provisioning = event.provisioning.phase;
         state.setup_failure = state.provisioning == ProvisioningPhase::SetupFailed
                                   ? event.provisioning.failure
@@ -1084,7 +1085,7 @@ bool apply(AppState& state, const Event& event, const Timestamp now) {
             state.device_operation != DeviceOperation::None) {
             return false;
         }
-        state.setup_reopen_available = true;
+        state.setup_reopen_reason = SetupReopenReason::AccessPointStartFailed;
         return true;
 
     case EventType::DemoMonitoringResumed:

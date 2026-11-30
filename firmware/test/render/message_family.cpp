@@ -1284,8 +1284,8 @@ int main(int argc, char** argv) {
                    "setup phase frame writes");
     };
 
-    const auto check_validation_clearance = [&](const char* sample,
-                                                const lv_font_t* expected_font) {
+    const auto* const state_title = prd::ui::fonts::for_role(theme::TextRole::StateTitle);
+    const auto check_validation_clearance = [&](const char* sample) {
         auto* const title = visible_label(lv_screen_active(), "Checking that network");
         auto* const network = visible_label(lv_screen_active(), "Network");
         require(title && network, "ordinary validation shows both the title and Network");
@@ -1297,13 +1297,15 @@ int main(int argc, char** argv) {
                     sample, title_box.x1, title_box.y1, title_box.x2, title_box.y2, network_box.y1,
                     network_box.y1 - title_box.y2 - 1,
                     static_cast<unsigned>(lv_obj_get_style_text_opa(title, LV_PART_MAIN)));
-        require(!expected_font || lv_obj_get_style_text_font(title, LV_PART_MAIN) == expected_font,
-                "checking title keeps the role of its session layout");
-        require(title_box.y2 + theme::kSpace1 < network_box.y1,
-                "checking title clears the Network caption");
+        require(lv_obj_get_style_text_font(title, LV_PART_MAIN) == state_title &&
+                    lv_obj_get_style_text_opa(title, LV_PART_MAIN) >=
+                        theme::kSetupFailureEntryLevel,
+                "checking uses the same readable StateTitle in both setup layouts");
+        require(title_box.x1 == theme::kCanvasContent.x &&
+                    title_box.y1 == theme::kCanvasContent.y && title_box.x2 < kSetupQrLeft &&
+                    title_box.y2 + theme::kSpace1 < network_box.y1,
+                "checking uses the same clear title box beside the QR through retries");
     };
-    const auto* const body = prd::ui::fonts::for_role(theme::TextRole::Body);
-    const auto* const state_title = prd::ui::fonts::for_role(theme::TextRole::StateTitle);
 
     Presentation validating = setup;
     validating.provisioning = ProvisioningPhase::ValidatingConfiguration;
@@ -1323,7 +1325,7 @@ int main(int argc, char** argv) {
     }
     require(same_code(pixels), "the QR does not move or dim when validation begins");
     const auto validating_first = pixels;
-    check_validation_clearance("regular +0ms", body);
+    check_validation_clearance("regular +0ms");
     save_setup_phase("first");
     tick(304);
     require(pixels != validating_first, "the internal phase title resolves visibly");
@@ -1331,7 +1333,7 @@ int main(int argc, char** argv) {
     require(setup_phase_qr_flushes == 0,
             "the QR block has no flushed area during the phase transition");
     const auto validating_held = pixels;
-    check_validation_clearance("regular +304ms", body);
+    check_validation_clearance("regular +304ms");
     save_setup_phase("middle");
     controller::note_panel_visible(false);
     const auto held_flushes = flushes;
@@ -1341,14 +1343,20 @@ int main(int argc, char** argv) {
     controller::note_panel_visible(true);
     require(tick(16), "the phase title still has motion owed after wake");
     require(pixels == validating_held, "wake resumes without jumping to a later frame");
-    tick(200);
-    require(pixels != validating_held, "the title continues from its held frame");
+    // The high-contrast entry uses fewer RGB565 levels. Sample through the
+    // ramp rather than assuming every particular interval crosses a pixel level.
+    bool resumed_validation = false;
+    for (unsigned elapsed = 0; elapsed < 400 && !resumed_validation; elapsed += 16) {
+        require(tick(16), "the validation title is still in its motion window");
+        resumed_validation = pixels != validating_held;
+    }
+    require(resumed_validation, "the title continues from its held frame");
     tick(1120);
     require(!tick(16), "the phase motion settles once without idle work");
     require(same_code(pixels), "the QR is unchanged at the new endpoint");
     require(setup_phase_qr_flushes == 0,
             "the QR block has no flushed area during the phase transition");
-    check_validation_clearance("regular settled", body);
+    check_validation_clearance("regular settled");
     save_setup_phase("settled");
     watch_setup_phase_qr = false;
 
@@ -1456,13 +1464,13 @@ int main(int argc, char** argv) {
                 "retry retires advice immediately");
     }
     save_setup_phase("retry-first");
-    check_validation_clearance("retry +0ms", state_title);
+    check_validation_clearance("retry +0ms");
     tick(304);
-    check_validation_clearance("retry +304ms", state_title);
+    check_validation_clearance("retry +304ms");
     save_setup_phase("retry-middle");
     tick(1120);
     require(!tick(16), "the retry validation title settles without idle work");
-    check_validation_clearance("retry settled", state_title);
+    check_validation_clearance("retry settled");
     save_setup_phase("retry-settled");
     require(same_code(pixels, kFailureQrTop), "retry leaves the complete QR byte-identical");
 
@@ -1497,6 +1505,9 @@ int main(int argc, char** argv) {
     // Holding the display button is the way back in. A short press carries no such intent.
     using namespace std::chrono_literals;
     namespace reentry = prd::app_core::reentry;
+    using prd::app_model::SetupReopenReason;
+    constexpr auto expired_copy = "Setup session expired";
+    constexpr auto ap_failed_copy = "Setup Wi-Fi did not start";
     constexpr auto reopen_copy = "Hold the display button for 2 seconds, then release.";
     prd::app_store::Store setup_store;
     prd::app_model::ConfigurationObservation missing;
@@ -1505,7 +1516,8 @@ int main(int argc, char** argv) {
     (void)setup_store.dispatch(
         prd::app_model::Event::boot_phase(1ms, prd::app_model::BootPhase::Ready));
     const auto first_boot = prd::app_model::project(setup_store.state());
-    require(!first_boot.setup_reopen_available, "ordinary first boot carries no reopen cue");
+    require(first_boot.setup_reopen_reason == SetupReopenReason::None,
+            "ordinary first boot carries no reopen cue");
     (void)setup_store.dispatch(
         prd::app_model::Event::provisioning_phase(10ms, ProvisioningPhase::SetupActive));
     (void)setup_store.dispatch(prd::app_model::Event::provisioning_phase(
@@ -1535,51 +1547,59 @@ int main(int argc, char** argv) {
     recovery_qr_visible = false;
     require(tick(0), "expired setup cue uses visible entry motion");
     const auto back_first = pixels;
-    auto check_reopen = [&] {
-        auto* const title = visible_label(setup_screen, "Setup required");
+    auto check_reopen = [&](const char* cause) {
+        auto* const title = visible_label(setup_screen, cause);
         auto* const action = visible_label(setup_screen, reopen_copy);
         Drawn drawn;
         collect(setup_screen, drawn);
         require(
-            title && action &&
+            title && action && lv_obj_get_style_text_opa(title, LV_PART_MAIN) == LV_OPA_COVER &&
                 lv_obj_get_style_text_opa(action, LV_PART_MAIN) >= theme::kSetupFailureEntryLevel &&
+                !visible_label(setup_screen, "Setup required") &&
+                !visible_label(setup_screen,
+                               cause == expired_copy ? ap_failed_copy : expired_copy) &&
                 drawn.labels.count(session_password) == 0 &&
                 drawn.labels.count("PRD-Setup-A1B2") == 0 &&
                 drawn.labels.count("http://192.168.4.1") == 0 && !same_code(pixels, kFailureQrTop),
-            "expired setup paints the title and reopen action without its private session");
+            "the exact cause and action are visible immediately without private session data");
         lv_area_t title_box{};
         lv_area_t action_box{};
         lv_obj_get_coords(title, &title_box);
         lv_obj_get_coords(action, &action_box);
         require(title_box.y2 < action_box.y1 && action_box.y2 < theme::kCanvasContent.bottom(),
                 "reopen title and complete action fit in distinct rows");
+        return action_box.y1;
     };
-    check_reopen();
+    const auto expiry_action_start = check_reopen(expired_copy);
     save_setup_phase("expired-first");
     tick(352);
-    check_reopen();
+    const auto expiry_action_mid = check_reopen(expired_copy);
+    require(expiry_action_mid < expiry_action_start, "the action moves toward the fixed cause");
     require(pixels != back_first, "the reopen title and action progress visibly");
     const auto back_middle = pixels;
     save_setup_phase("expired-middle");
     tick(800);
-    check_reopen();
+    require(check_reopen(expired_copy) < expiry_action_mid, "the action settles below the cause");
     require(pixels != back_middle && !tick(16), "the reopen cue settles without idle work");
     save_setup_phase("expired-settled");
 
     (void)setup_store.dispatch(prd::app_model::Event::provisioning_phase(
         std::chrono::milliseconds{expiry_ms + 1}, ProvisioningPhase::SetupRequired));
-    require(prd::app_model::project(setup_store.state()).setup_reopen_available,
+    require(prd::app_model::project(setup_store.state()).setup_reopen_reason ==
+                SetupReopenReason::SessionExpired,
             "the cue remains available until a reopen attempt succeeds");
     (void)setup_store.dispatch(prd::app_model::Event::provisioning_phase(
         std::chrono::milliseconds{expiry_ms + 2}, ProvisioningPhase::SetupActive));
-    require(!prd::app_model::project(setup_store.state()).setup_reopen_available,
+    require(prd::app_model::project(setup_store.state()).setup_reopen_reason ==
+                SetupReopenReason::None,
             "a newly open session retires the cue");
     const auto configured_idle =
         reentry::after_expiry(true, prd::app_core::ProvisioningDecision::NotRequired);
     (void)setup_store.dispatch(prd::app_model::Event::setup_session_expired(
         std::chrono::milliseconds{expiry_ms + 3}, configured_idle.phase));
     require(setup_store.state().provisioning == ProvisioningPhase::Inactive &&
-                !prd::app_model::project(setup_store.state()).setup_reopen_available,
+                prd::app_model::project(setup_store.state()).setup_reopen_reason ==
+                    SetupReopenReason::None,
             "a configured session expiry falls through to ordinary monitoring");
     controller::apply(first_boot);
     tick(0);
@@ -1595,18 +1615,19 @@ int main(int argc, char** argv) {
         prd::app_model::Event::boot_phase(2ms, prd::app_model::BootPhase::Ready));
     controller::apply(prd::app_model::project(failed_ap.state()));
     require(tick(0), "boot AP start failure animates the physical retry cue");
-    check_reopen();
+    const auto ap_action_start = check_reopen(ap_failed_copy);
     require(!same_code(pixels), "failed AP never publishes a QR at the regular position");
     std::vector<std::uint16_t> failed_ap_previous(pixels.begin(), pixels.end());
     save_setup_phase("ap-start-failed-first");
-    tick(550);
-    check_reopen();
+    tick(352);
+    const auto ap_action_mid = check_reopen(ap_failed_copy);
+    require(ap_action_mid < ap_action_start, "the AP retry action visibly approaches its cause");
     require(!std::equal(pixels.begin(), pixels.end(), failed_ap_previous.begin()),
             "AP retry cue advances visibly");
     std::copy(pixels.begin(), pixels.end(), failed_ap_previous.begin());
     save_setup_phase("ap-start-failed-middle");
-    tick(550);
-    check_reopen();
+    tick(800);
+    require(check_reopen(ap_failed_copy) < ap_action_mid, "the AP retry action settles");
     require(!std::equal(pixels.begin(), pixels.end(), failed_ap_previous.begin()) && !tick(16),
             "AP retry cue settles without idle work");
     save_setup_phase("ap-start-failed-settled");
@@ -1639,9 +1660,9 @@ int main(int argc, char** argv) {
         std::chrono::milliseconds{no_submit_expiry_ms}, after_idle.phase));
     controller::apply(prd::app_model::project(untouched_setup.state()));
     const auto measure_idle_cue = [&](const char* sample, const char* frame) {
-        check_reopen();
+        check_reopen(expired_copy);
         require(!same_code(pixels), "expiry also retires the QR at its regular position");
-        auto* const title = visible_label(setup_screen, "Setup required");
+        auto* const title = visible_label(setup_screen, expired_copy);
         auto* const action = visible_label(setup_screen, reopen_copy);
         lv_area_t title_box{};
         lv_area_t action_box{};
@@ -1687,7 +1708,7 @@ int main(int argc, char** argv) {
             "an interrupted offer keeps the same bounded path");
     controller::apply(validating);
     tick(0);
-    check_validation_clearance("retry interrupts in-flight failure", nullptr);
+    check_validation_clearance("retry interrupts in-flight failure");
     require(recovery_qr_top(settled_setup) == interrupted_top &&
                 !visible_label(setup_screen, "Printer response incomplete") &&
                 !visible_label(setup_screen, "Retry on the setup page."),
@@ -2833,7 +2854,8 @@ int main(int argc, char** argv) {
 
             controller::apply(validating);
             tick(0);
-            check_manual("Checking that network", "", kFailureQrTop);
+            check_validation_clearance("wide retry");
+            check_manual("", "", kFailureQrTop);
             require(!visible_label(screen, test.reason) && !visible_label(screen, test.action) &&
                         qr_matches(kFailureQrTop),
                     "wide retry retires copy and holds QR");

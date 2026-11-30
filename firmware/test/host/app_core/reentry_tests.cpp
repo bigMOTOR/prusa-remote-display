@@ -55,7 +55,7 @@ TEST(ReentryTests, OpenedUnconfiguredSessionExpiresWithoutASubmissionAndOffersRe
     constexpr auto expiry = 10 + kIdleLifetimeMs;
 
     ASSERT_FALSE(session.expired(expiry - 1));
-    EXPECT_FALSE(project(state).setup_reopen_available);
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::None);
     ASSERT_TRUE(session.expired(expiry));
     session.end();
     const auto fallback = after_expiry(false, ProvisioningDecision::StartSetup);
@@ -63,15 +63,21 @@ TEST(ReentryTests, OpenedUnconfiguredSessionExpiresWithoutASubmissionAndOffersRe
     state = reduce(state, Event::setup_session_expired(expired_at, fallback.phase));
 
     EXPECT_EQ(state.provisioning, ProvisioningPhase::SetupRequired);
-    EXPECT_TRUE(project(state).setup_reopen_available);
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::SessionExpired);
     // The start attempt announces SetupRequired before knowing whether the AP opens.
     state = reduce(state, Event::provisioning_phase(expired_at + 1ms, fallback.phase));
-    EXPECT_TRUE(project(state).setup_reopen_available);
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::SessionExpired);
     state = reduce(state, Event::provisioning_phase(expired_at + 2ms, fallback.phase));
-    EXPECT_TRUE(project(state).setup_reopen_available);
-    state =
-        reduce(state, Event::provisioning_phase(expired_at + 3ms, ProvisioningPhase::SetupActive));
-    EXPECT_FALSE(project(state).setup_reopen_available);
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::SessionExpired);
+    // A failed reopen replaces the previous cause. Idle ticks do not age it away.
+    const auto expired_view = project(state);
+    state = reduce(state, Event::setup_access_point_start_failed(expired_at + 3ms));
+    EXPECT_NE(expired_view, project(state));
+    state = reduce(state, Event::confidence_aged(expired_at + 20min));
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::AccessPointStartFailed);
+    state = reduce(state,
+                   Event::provisioning_phase(expired_at + 21min, ProvisioningPhase::SetupActive));
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::None);
 }
 
 TEST(ReentryTests, DirectSetupRequiredWithoutOpenSessionDoesNotOfferReopen) {
@@ -79,13 +85,13 @@ TEST(ReentryTests, DirectSetupRequiredWithoutOpenSessionDoesNotOfferReopen) {
     using namespace app_model;
     auto state =
         reduce(AppState{}, Event::provisioning_phase(0ms, ProvisioningPhase::SetupRequired));
-    EXPECT_FALSE(project(state).setup_reopen_available);
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::None);
     // Defensive replay: even an expiry event cannot invent a previously opened session.
     state = reduce(state, Event::setup_session_expired(1ms, ProvisioningPhase::SetupRequired));
-    EXPECT_FALSE(project(state).setup_reopen_available);
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::None);
     state = reduce(state, Event::provisioning_phase(2ms, ProvisioningPhase::SetupActive));
     state = reduce(state, Event::provisioning_phase(3ms, ProvisioningPhase::SetupRequired));
-    EXPECT_FALSE(project(state).setup_reopen_available);
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::None);
 }
 
 TEST(ReentryTests, ActualAccessPointFailureOffersPhysicalRetryUntilAnAccessPointStarts) {
@@ -94,20 +100,24 @@ TEST(ReentryTests, ActualAccessPointFailureOffersPhysicalRetryUntilAnAccessPoint
     ConfigurationObservation missing;
     missing.status = ConfigurationStatus::Missing;
     auto state = reduce(AppState{}, Event::configuration_observed(0ms, missing));
-    EXPECT_FALSE(project(state).setup_reopen_available);
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::None);
 
     // Cold bootstrap can fail to start the AP before the boot has reported Ready.
-    state = reduce(state, Event::setup_access_point_start_failed(1ms));
-    state = reduce(state, Event::boot_phase(2ms, BootPhase::Ready));
+    state = reduce(state, Event::boot_phase(1ms, BootPhase::StartingServices));
+    EXPECT_EQ(project(state).layer, PresentationLayer::SystemLifecycle);
+    state = reduce(state, Event::setup_access_point_start_failed(2ms));
+    EXPECT_EQ(project(state).layer, PresentationLayer::SystemLifecycle);
+    state = reduce(state, Event::boot_phase(3ms, BootPhase::Ready));
+    EXPECT_EQ(project(state).layer, PresentationLayer::RecoveryOrProvisioning);
     EXPECT_EQ(state.provisioning, ProvisioningPhase::SetupRequired);
     EXPECT_EQ(state.setup_failure, PrinterValidationFailure{});
-    EXPECT_TRUE(project(state).setup_reopen_available);
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::AccessPointStartFailed);
 
-    state = reduce(state, Event::provisioning_phase(3ms, ProvisioningPhase::SetupRequired));
+    state = reduce(state, Event::provisioning_phase(4ms, ProvisioningPhase::SetupRequired));
     state = reduce(state, Event::setup_access_point_start_failed(4ms));
-    EXPECT_TRUE(project(state).setup_reopen_available);
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::AccessPointStartFailed);
     state = reduce(state, Event::provisioning_phase(5ms, ProvisioningPhase::SetupActive));
-    EXPECT_FALSE(project(state).setup_reopen_available);
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::None);
 
     // The fact applies only to an attempt that did not open a session; not to a submit
     // failure, unrelated inactive monitoring, or a higher-priority device recovery.
@@ -127,7 +137,7 @@ TEST(ReentryTests, ActualAccessPointFailureOffersPhysicalRetryUntilAnAccessPoint
         EXPECT_EQ(reduce(higher_priority,
                          Event::setup_access_point_start_failed(higher_priority.last_event_at)),
                   higher_priority);
-        EXPECT_FALSE(project(higher_priority).setup_reopen_available);
+        EXPECT_EQ(project(higher_priority).setup_reopen_reason, SetupReopenReason::None);
     }
 }
 
@@ -153,7 +163,7 @@ TEST(ReentryTests, OpenedConfiguredOrRecoverySessionsDoNotOfferReopenOnExpiry) {
         }
         EXPECT_EQ(state.provisioning, ProvisioningPhase::Inactive);
         EXPECT_EQ(state.recovery_mode, !configured);
-        EXPECT_FALSE(project(state).setup_reopen_available);
+        EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::None);
     }
 }
 

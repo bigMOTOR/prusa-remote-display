@@ -223,7 +223,7 @@ class ProvisioningScene {
     app_model::ProvisioningPhase phase_{app_model::ProvisioningPhase::Inactive};
     bool phase_seen_{false};
     bool recovery_layout_{false};
-    bool reopen_action_{false};
+    app_model::SetupReopenReason reopen_reason_{app_model::SetupReopenReason::None};
     // One clock moves the intact QR and manual fields on the first recovery entry.
     HoldClock recovery_entry_clock_{};
     std::int32_t recovery_progress_{LV_BEZIER_VAL_MAX};

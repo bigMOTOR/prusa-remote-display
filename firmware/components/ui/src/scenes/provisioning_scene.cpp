@@ -106,8 +106,11 @@ constexpr std::int32_t kColumnHeight =
 constexpr std::int32_t kColumnY = theme::kCanvasContent.y + ((kQrBlock - kColumnHeight) / 2);
 
 constexpr std::int32_t kTitleY = kColumnY;
-// The checking title wraps to two Body lines at the ordinary column width.
-constexpr std::int32_t kCheckingTitleY = kTitleY - theme::kSpace2;
+// Use the same two-line title beside the QR at any point in the recovery motion.
+constexpr std::int32_t kCheckingTitleY = theme::kCanvasContent.y;
+// The taller face has a larger LVGL invalidation halo. Keep it out of the QR,
+// not just the letters themselves.
+constexpr std::int32_t kCheckingTitleWidth = kColumnWidth - theme::kSpace1;
 constexpr std::int32_t kNetworkY = kTitleY + theme::kLineBody + theme::kSpaceRegion;
 constexpr std::int32_t kAddressY = kNetworkY + kSecondaryRow + theme::kSpaceRegion;
 constexpr std::int32_t kPasswordY = theme::kCanvasContent.y + kQrBlock + theme::kSpaceComponent;
@@ -116,7 +119,7 @@ constexpr std::int32_t kPasswordY = theme::kCanvasContent.y + kQrBlock + theme::
 // discovered on a panel.
 static_assert(kColumnHeight <= kQrBlock, "the text column is taller than the QR block");
 static_assert(kCheckingTitleY >= theme::kCanvasContent.y);
-static_assert(kCheckingTitleY + 2 * theme::kLineBody + theme::kSpace1 <= kNetworkY);
+static_assert(kCheckingTitleY + 2 * theme::kLineTitle + theme::kSpace1 <= kNetworkY);
 static_assert(kAddressY + kSecondaryRow <= kQrBlockRect.bottom(),
               "the text column overflows the QR block it is centred against");
 static_assert(kPasswordY + kPasswordRow <= theme::kCanvasContent.bottom(),
@@ -473,16 +476,18 @@ void ProvisioningScene::place_recovery_copy(const std::int32_t qr_y, const std::
         recovery_title_motion_.stop(title_);
         return;
     }
-    const auto width = progress == 0 ? kColumnWidth : theme::kCanvasContent.width;
-    const auto role =
-        progress == kRecoveryProgressEnd ? theme::TextRole::StateTitle : theme::TextRole::Body;
+    const bool checking = phase_ == app_model::ProvisioningPhase::ValidatingConfiguration;
+    const auto width = checking ? kCheckingTitleWidth
+                                : (progress == 0 ? kColumnWidth : theme::kCanvasContent.width);
+    const auto role = (checking || progress == kRecoveryProgressEnd) ? theme::TextRole::StateTitle
+                                                                     : theme::TextRole::Body;
     if (lv_obj_get_style_width(title_, LV_PART_MAIN) != width) {
         lv_obj_set_width(title_, width);
     }
     if (lv_obj_get_style_text_font(title_, LV_PART_MAIN) != fonts::for_role(role)) {
         theme::apply_text_style(title_, role, theme::Colour::Primary);
     }
-    if (progress > 0 && progress < kRecoveryProgressEnd) {
+    if (!checking && progress > 0 && progress < kRecoveryProgressEnd) {
         recovery_title_motion_.update(title_, static_cast<float>(progress) / kRecoveryProgressEnd,
                                       kColumnWidth, kRecoveryQrY - kQrBlockRect.y,
                                       kFailureActionY + theme::kLineBody - kFailureTitleY);
@@ -699,7 +704,7 @@ void ProvisioningScene::apply(const app_model::Presentation& presentation) {
     //                            removing it here would strand a browser mid-flow
     //   SetupFailed              the same again (owner ruling D-6: recoverable, the form
     //                            stays available and another submission is accepted)
-    //   SetupRequired            the title, with a reopen cue after a failed session expires
+    //   SetupRequired            a cause and reopen action after AP-start failure or expiry
     // ⬅️ RECOVERY FIRST, AND IT RETURNS — Milestone 3.10, owner Decision 3 and ruling B. A device
     // whose stored configuration cannot be used enters this automatically; it has no session and no
     // access point, so every row and the code stay absent and the one thing drawn beneath the title
@@ -829,9 +834,15 @@ void ProvisioningScene::apply(const app_model::Presentation& presentation) {
     }
     const bool failed = phase == app_model::ProvisioningPhase::SetupFailed;
     const bool checking = phase == app_model::ProvisioningPhase::ValidatingConfiguration;
-    const bool reopen =
-        phase == app_model::ProvisioningPhase::SetupRequired && presentation.setup_reopen_available;
-    const bool reopen_entering = reopen && (!reopen_action_ || returning_from_statement);
+    using app_model::SetupReopenReason;
+    const auto reopen_reason = phase == app_model::ProvisioningPhase::SetupRequired
+                                   ? presentation.setup_reopen_reason
+                                   : SetupReopenReason::None;
+    const bool reopen = reopen_reason != SetupReopenReason::None;
+    const bool reopen_entering =
+        reopen && (reopen_reason != reopen_reason_ || returning_from_statement);
+    const bool checking_entering =
+        checking && (!phase_seen_ || phase != phase_ || returning_from_statement);
     const bool offering_network =
         phase == app_model::ProvisioningPhase::SetupActive || checking || failed;
     const bool previously_offering_network =
@@ -846,6 +857,10 @@ void ProvisioningScene::apply(const app_model::Presentation& presentation) {
         title = text::setup_failed_title(presentation.setup_failure);
     } else if (phase == app_model::ProvisioningPhase::SetupActive) {
         title = text::kSetupActiveTitle;
+    } else if (reopen_reason == SetupReopenReason::AccessPointStartFailed) {
+        title = text::TextId::SetupNetworkStartFailed;
+    } else if (reopen_reason == SetupReopenReason::SessionExpired) {
+        title = text::TextId::SetupSessionExpired;
     }
 
     // Keep the recovery composition through retries in the same setup session.
@@ -866,10 +881,15 @@ void ProvisioningScene::apply(const app_model::Presentation& presentation) {
         if (lv_obj_get_style_y(title_, LV_PART_MAIN) != title_y) {
             lv_obj_set_y(title_, title_y);
         }
-        if (reopen != reopen_action_ || leaving_recovery_layout) {
-            const auto role = reopen ? theme::TextRole::StateTitle : theme::TextRole::Body;
+        const auto role =
+            (reopen || checking) ? theme::TextRole::StateTitle : theme::TextRole::Body;
+        if (lv_obj_get_style_text_font(title_, LV_PART_MAIN) != fonts::for_role(role)) {
             theme::apply_text_style(title_, role, theme::Colour::Primary);
-            lv_obj_set_width(title_, reopen ? theme::kCanvasContent.width : kColumnWidth);
+        }
+        const auto width =
+            reopen ? theme::kCanvasContent.width : (checking ? kCheckingTitleWidth : kColumnWidth);
+        if (lv_obj_get_style_width(title_, LV_PART_MAIN) != width) {
+            lv_obj_set_width(title_, width);
         }
     }
 
@@ -892,9 +912,9 @@ void ProvisioningScene::apply(const app_model::Presentation& presentation) {
         level_ = theme::opacity(theme::Opacity::Full);
     }
     if (ordinary_phase_changed || recovery_copy_changed || leaving_recovery_layout ||
-        reopen_entering) {
+        reopen_entering || checking_entering) {
         phase_from_level_ =
-            (recovery_layout_ || leaving_recovery_layout || reopen_entering)
+            (recovery_layout_ || leaving_recovery_layout || reopen_entering || checking_entering)
                 ? theme::kSetupFailureEntryLevel
                 : (phase_running_ ? phase_level_ : theme::opacity(theme::Opacity::Medium));
         phase_level_ = phase_from_level_;
@@ -906,7 +926,10 @@ void ProvisioningScene::apply(const app_model::Presentation& presentation) {
     phase_seen_ = true;
 
     offering_network_ = offering_network;
-    reopen_action_ = reopen;
+    reopen_reason_ = reopen_reason;
+    if (!reopen && lv_obj_get_style_y(action_, LV_PART_MAIN) != kFailureActionY) {
+        lv_obj_set_y(action_, kFailureActionY);
+    }
 
     if (title_changed) {
         set_label(title_, title_text);
@@ -1086,10 +1109,10 @@ void ProvisioningScene::set_visible(const bool visible, const bool returning_fro
     clock_.clear();
     phase_seen_ = false;
     phase_running_ = false;
-    if (recovery_layout_ || reopen_action_) {
+    if (recovery_layout_ || reopen_reason_ != app_model::SetupReopenReason::None) {
         layout_session(false);
     }
-    reopen_action_ = false;
+    reopen_reason_ = app_model::SetupReopenReason::None;
     lv_obj_add_flag(action_, LV_OBJ_FLAG_HIDDEN);
     phase_clock_.clear();
     session_running_ = false;
@@ -1126,13 +1149,25 @@ void ProvisioningScene::paint_session(const std::int32_t level) {
                                    : (session_running_ ? std::min(level, session_level_) : level);
     const auto alpha = static_cast<lv_opa_t>(std::max<std::int32_t>(0, session_level));
 
-    const auto title_level =
-        recovery_layout_ ? (phase_running_ ? phase_level_ : theme::opacity(theme::Opacity::Full))
-                         : (phase_running_ ? std::min(level, phase_level_) : level);
-    const auto setup_title_level =
-        show_setup_title_at_entry_ ? theme::opacity(theme::Opacity::Full) : title_level;
+    const auto full = theme::opacity(theme::Opacity::Full);
+    const bool reopen = reopen_reason_ != app_model::SetupReopenReason::None;
+    const bool checking = phase_ == app_model::ProvisioningPhase::ValidatingConfiguration;
+    const auto title_level = (recovery_layout_ || reopen || checking)
+                                 ? (phase_running_ ? phase_level_ : full)
+                                 : (phase_running_ ? std::min(level, phase_level_) : level);
+    const auto setup_title_level = (show_setup_title_at_entry_ || reopen) ? full : title_level;
     theme::apply_text_level(title_, theme::Opacity::Full, setup_title_level);
     theme::apply_text_level(action_, theme::Opacity::Full, title_level);
+
+    if (reopen) {
+        // The old offer is already retired. The complete action is readable from
+        // its first frame and settles toward the cause without moving the cause.
+        const auto y = kFailureActionY +
+                       lv_map(title_level, theme::kSetupFailureEntryLevel, full, theme::kSpace2, 0);
+        if (lv_obj_get_style_y(action_, LV_PART_MAIN) != y) {
+            lv_obj_set_y(action_, y);
+        }
+    }
 
     auto exchange_level = session_level;
     if (recovery_entry_clock_.armed) {
@@ -1222,7 +1257,9 @@ bool ProvisioningScene::step(const bool panel_visible, const std::uint32_t now) 
             phase_level_ = theme::opacity(theme::Opacity::Full);
         } else {
             const auto span = theme::opacity(theme::Opacity::Full) - phase_from_level_;
-            if (recovery_layout_) {
+            if (recovery_layout_ ||
+                phase_ == app_model::ProvisioningPhase::ValidatingConfiguration ||
+                reopen_reason_ != app_model::SetupReopenReason::None) {
                 constexpr std::int32_t bezier_max = LV_BEZIER_VAL_MAX;
                 const auto time = lv_map(static_cast<std::int32_t>(elapsed), 0,
                                          theme::kOperationalMotionMs, 0, bezier_max);

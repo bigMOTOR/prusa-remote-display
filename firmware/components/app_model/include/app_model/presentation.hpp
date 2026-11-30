@@ -129,7 +129,7 @@ struct Presentation {
     BootPhase boot_phase{BootPhase::Starting};
     ProvisioningPhase provisioning{ProvisioningPhase::Inactive};
     PrinterValidationFailure setup_failure{};
-    bool setup_reopen_available{false};
+    SetupReopenReason setup_reopen_reason{SetupReopenReason::None};
 
     // R8's candidate printer configuration, projected — owner ruling D-4, 2026-08-16.
     //
