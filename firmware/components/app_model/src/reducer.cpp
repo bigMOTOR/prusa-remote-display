@@ -87,6 +87,14 @@ void raise_device_fault(AppState& state, const DeviceFaultReason reason) {
     return DeviceOperation::None;
 }
 
+[[nodiscard]] bool can_return_to_monitoring(const AppState& state) {
+    return state.boot.phase == BootPhase::Ready &&
+           state.device_operation == DeviceOperation::None &&
+           state.configuration.status == ConfigurationStatus::Valid &&
+           state.configuration.has_wifi_credentials &&
+           state.configuration.has_printer_configuration;
+}
+
 // UIAD 001 §8: an access condition is set once positively classified and is not
 // transient (§16.2 — "Authentication errors and unsupported API errors are not
 // transient network failures"). It therefore persists through connection retries
@@ -1080,11 +1088,20 @@ bool apply(AppState& state, const Event& event, const Timestamp now) {
     case EventType::SetupAccessPointStartFailed: {
         // Boot and reopen already carry SetupRequired. A deliberate attempt from monitoring
         // must publish both the phase and its known cause in one store revision.
+        const bool from_monitoring = state.provisioning == ProvisioningPhase::Inactive;
         const bool attempted = state.provisioning == ProvisioningPhase::SetupRequired ||
-                               (event.provisioning.deliberate_entry &&
-                                state.provisioning == ProvisioningPhase::Inactive);
+                               (event.provisioning.deliberate_entry && from_monitoring);
         if (!attempted || state.device_operation != DeviceOperation::None) {
             return false;
+        }
+        const bool retry = state.setup_ap_failure_return_at != Timestamp{};
+        if (event.provisioning.deliberate_entry && (from_monitoring || retry) &&
+            can_return_to_monitoring(state)) {
+            // Use the ordinary reading window for meaningful feedback. No AP session opened.
+            state.setup_ap_failure_return_at =
+                now + std::chrono::milliseconds{display_policy::Timings{}.acknowledge_ms};
+        } else {
+            state.setup_ap_failure_return_at = {};
         }
         state.provisioning = ProvisioningPhase::SetupRequired;
         state.setup_failure = {};
@@ -1438,6 +1455,13 @@ void derive_layers(AppState& state, const ReducerPolicy& policy, const Timestamp
     }
     state.access_condition = access_from(state.printer_connection.phase, state.access_condition);
     state.device_operation = resolve_device_operation(state);
+
+    if (state.setup_ap_failure_return_at != Timestamp{} &&
+        (state.provisioning != ProvisioningPhase::SetupRequired ||
+         state.setup_reopen_reason != SetupReopenReason::AccessPointStartFailed ||
+         !can_return_to_monitoring(state))) {
+        state.setup_ap_failure_return_at = {};
+    }
 
     // Availability checking never takes the panel. Its one statement begins only when Ready owns
     // a lit panel, and the ordinary On -> Dimmed boundary (or any higher-priority state) retires it.

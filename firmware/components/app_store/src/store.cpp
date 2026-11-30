@@ -17,6 +17,12 @@ app_model::DataFreshness Store::observation_freshness_at(const app_model::Timest
 }
 
 void Store::age_observation_if_due(const app_model::Timestamp now) {
+    if (state_.setup_ap_failure_return_due(now)) {
+        (void)dispatch(
+            app_model::Event::provisioning_phase(now, app_model::ProvisioningPhase::Inactive));
+        return;
+    }
+
     using app_model::DataFreshness;
     const auto freshness = observation_freshness_at(now);
     const bool body_boundary =

@@ -31,15 +31,23 @@
 
 namespace {
 
+using namespace std::chrono_literals;
+
 using prd::app_core::setup_entry::begin;
 using prd::app_core::setup_entry::Origin;
 using prd::app_core::setup_entry::Outcome;
 using prd::app_core::setup_entry::Steps;
+using prd::app_model::BootPhase;
+using prd::app_model::ConfigurationObservation;
+using prd::app_model::ConfigurationStatus;
+using prd::app_model::DeviceFaultReason;
 using prd::app_model::Event;
 using prd::app_model::Presentation;
+using prd::app_model::PresentationLayer;
 using prd::app_model::project;
 using prd::app_model::ProvisioningPhase;
 using prd::app_model::SetupReopenReason;
+using prd::app_model::Timestamp;
 using prd::provisioning::permits_mutation;
 using prd::provisioning::setup_url_for;
 using prd::provisioning::Surface;
@@ -346,6 +354,140 @@ TEST(SetupEntryTests, RepeatedDeliberateFailuresKeepTheCauseUntilASuccessfulRetr
     EXPECT_EQ(bench.displayed.back().setup_reopen_reason, SetupReopenReason::None);
     EXPECT_EQ(bench.displayed.back().setup_ap_failure_generation, 0U);
     EXPECT_TRUE(bench.session_submitted);
+}
+
+TEST(SetupEntryTests, ConfiguredFailureReturnsOnTheClockEvenWithoutAPrinterObservation) {
+    auto bench = reentry_bench();
+    bench.store = prd::app_store::Store{prd::test::booted_device()};
+    bench.access_point_start_succeeds = false;
+    ASSERT_TRUE(bench.store.add_observer(&observe_presentation, &bench));
+
+    ASSERT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::AccessPointUnavailable);
+    bench.store.age_observation_if_due(21s - 1us);
+    ASSERT_EQ(bench.displayed.size(), 1U);
+    EXPECT_EQ(bench.displayed.back().setup_reopen_reason,
+              SetupReopenReason::AccessPointStartFailed);
+
+    // Another fact can already have this exact timestamp without settling the failure.
+    (void)bench.store.dispatch(Event::provisioning_phase(21s, ProvisioningPhase::SetupRequired));
+    bench.store.age_observation_if_due(21s);
+    ASSERT_EQ(bench.displayed.size(), 2U);
+    EXPECT_EQ(bench.displayed.back().layer, PresentationLayer::SubjectPresentation);
+    EXPECT_EQ(bench.displayed.back().provisioning, ProvisioningPhase::Inactive);
+    EXPECT_EQ(bench.displayed.back().setup_reopen_reason, SetupReopenReason::None);
+    EXPECT_FALSE(bench.store.state().printer.ever_observed);
+    EXPECT_FALSE(bench.access_point_up);
+    EXPECT_FALSE(bench.session_submitted);
+    EXPECT_EQ(bench.submitted_address, "");
+    EXPECT_EQ(std::count(bench.calls.begin(), bench.calls.end(), "start_access_point"), 1);
+    EXPECT_EQ(std::count(bench.calls.begin(), bench.calls.end(), "open_privileged_window"), 0);
+
+    bench.store.age_observation_if_due(1h);
+    EXPECT_EQ(bench.displayed.size(), 2U);
+}
+
+TEST(SetupEntryTests, ASecondRealFailureRestartsTheReadWindow) {
+    auto bench = reentry_bench();
+    bench.access_point_start_succeeds = false;
+    ASSERT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::AccessPointUnavailable);
+
+    auto retry_steps = kSteps;
+    retry_steps.now = [] { return Timestamp{11s}; };
+    ASSERT_EQ(begin(retry_steps, &bench, Origin::Deliberate), Outcome::AccessPointUnavailable);
+    bench.store.age_observation_if_due(21s);
+    EXPECT_EQ(project(bench.store.state()).setup_reopen_reason,
+              SetupReopenReason::AccessPointStartFailed);
+    bench.store.age_observation_if_due(31s - 1us);
+    EXPECT_EQ(bench.store.state().provisioning, ProvisioningPhase::SetupRequired);
+    bench.store.age_observation_if_due(31s);
+    EXPECT_EQ(bench.store.state().provisioning, ProvisioningPhase::Inactive);
+}
+
+TEST(SetupEntryTests, ASuccessfulRetryAtTheDeadlineKeepsItsRealSessionOpen) {
+    auto bench = reentry_bench();
+    bench.access_point_start_succeeds = false;
+    ASSERT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::AccessPointUnavailable);
+
+    bench.access_point_start_succeeds = true;
+    auto retry_steps = kSteps;
+    retry_steps.now = [] { return Timestamp{21s}; };
+    ASSERT_EQ(begin(retry_steps, &bench, Origin::Deliberate), Outcome::Started);
+    bench.store.age_observation_if_due(21s);
+    bench.store.age_observation_if_due(22s);
+    EXPECT_EQ(bench.store.state().provisioning, ProvisioningPhase::SetupActive);
+    EXPECT_EQ(project(bench.store.state()).setup_reopen_reason, SetupReopenReason::None);
+    EXPECT_TRUE(bench.session_submitted);
+    EXPECT_EQ(bench.submitted_address, "http://192.168.4.1");
+    EXPECT_EQ(std::count(bench.calls.begin(), bench.calls.end(), "open_privileged_window"), 1);
+}
+
+TEST(SetupEntryTests, ColdFailureAndDeliberateRetryWithoutAPrinterKeepTheReopenPrompt) {
+    Bench bench;
+    bench.access_point_start_succeeds = false;
+    ASSERT_EQ(begin(kSteps, &bench, Origin::ColdBoot), Outcome::AccessPointUnavailable);
+    (void)bench.store.dispatch(Event::boot_phase(2s, BootPhase::Ready));
+
+    bench.store.age_observation_if_due(1h);
+    EXPECT_EQ(project(bench.store.state()).setup_reopen_reason,
+              SetupReopenReason::AccessPointStartFailed);
+
+    auto retry_steps = kSteps;
+    retry_steps.now = [] { return Timestamp{1h + 1s}; };
+    ASSERT_EQ(begin(retry_steps, &bench, Origin::Deliberate), Outcome::AccessPointUnavailable);
+    const auto dispatched = bench.store.statistics().dispatched;
+    bench.store.age_observation_if_due(2h);
+    EXPECT_EQ(bench.store.statistics().dispatched, dispatched);
+    EXPECT_EQ(bench.store.state().provisioning, ProvisioningPhase::SetupRequired);
+    EXPECT_EQ(project(bench.store.state()).setup_reopen_reason,
+              SetupReopenReason::AccessPointStartFailed);
+}
+
+TEST(SetupEntryTests, WifiOnlyConfigurationHasNoMonitoringToReturnTo) {
+    auto bench = reentry_bench();
+    bench.access_point_start_succeeds = false;
+    ConfigurationObservation wifi_only;
+    wifi_only.status = ConfigurationStatus::Valid;
+    wifi_only.has_wifi_credentials = true;
+    wifi_only.printer_configuration_pending = true;
+    (void)bench.store.dispatch(Event::configuration_observed(500ms, wifi_only));
+
+    ASSERT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::AccessPointUnavailable);
+    bench.store.age_observation_if_due(1h);
+    EXPECT_EQ(bench.store.state().provisioning, ProvisioningPhase::SetupRequired);
+    EXPECT_EQ(project(bench.store.state()).setup_reopen_reason,
+              SetupReopenReason::AccessPointStartFailed);
+}
+
+TEST(SetupEntryTests, ADeviceFaultTakesPrecedenceOverAnArmedReturn) {
+    auto bench = reentry_bench();
+    bench.access_point_start_succeeds = false;
+    ASSERT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::AccessPointUnavailable);
+
+    (void)bench.store.dispatch(Event::device_fault(10s, DeviceFaultReason::WifiUnavailable));
+    bench.store.age_observation_if_due(1h);
+    EXPECT_EQ(project(bench.store.state()).layer, PresentationLayer::DeviceFault);
+    EXPECT_EQ(bench.store.state().provisioning, ProvisioningPhase::SetupRequired);
+}
+
+TEST(SetupEntryTests, PrintingAndLossKeepTheirNormalFreshnessAfterReturn) {
+    auto bench = reentry_bench();
+    const auto printing = prd::test::printing_device();
+    bench.store = prd::app_store::Store{printing};
+    prd::app_store::Store ordinary{printing};
+    bench.access_point_start_succeeds = false;
+    ASSERT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::AccessPointUnavailable);
+
+    // The elapsed time is accounted for by the normal freshness policy on exit.
+    bench.store.age_observation_if_due(21s);
+    ordinary.age_observation_if_due(21s);
+    EXPECT_EQ(project(bench.store.state()), project(ordinary.state()));
+    EXPECT_EQ(bench.store.state().printer.observed_at, printing.printer.observed_at);
+    EXPECT_EQ(bench.store.state().demo_return, printing.demo_return);
+
+    bench.store.age_observation_if_due(61s);
+    ordinary.age_observation_if_due(61s);
+    EXPECT_EQ(project(bench.store.state()), project(ordinary.state()));
+    EXPECT_EQ(bench.store.state().loss_episode, ordinary.state().loss_episode);
 }
 
 // --- The derivation on its own ------------------------------------------------

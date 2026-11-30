@@ -167,6 +167,14 @@ struct AppState {
     SetupReopenReason setup_reopen_reason{SetupReopenReason::None};
     // A repeated genuine AP failure is new visible feedback even when the cause is unchanged.
     std::uint32_t setup_ap_failure_generation{0};
+    // A failed deliberate entry from monitoring may return to it after this deadline.
+    // Zero means there is no pending return.
+    Timestamp setup_ap_failure_return_at{};
+
+    [[nodiscard]] bool setup_ap_failure_return_due(Timestamp now) const {
+        return setup_ap_failure_return_at != Timestamp{} && now >= setup_ap_failure_return_at;
+    }
+
     ModalSurface modal_surface{ModalSurface::None};
 
     // The facts. device_operation below is derived from these three by the

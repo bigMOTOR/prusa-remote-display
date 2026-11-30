@@ -3832,6 +3832,14 @@ void local_interface_tick() {
         start_setup_ap(now_ms, setup_entry::Origin::Deliberate);
     }
 
+    // A retry gets to report its outcome first. A failed entry has no privileged session to expire.
+    if (g_store.state().setup_ap_failure_return_at != app_model::Timestamp{}) {
+        const auto now = platform::monotonic_time();
+        if (g_store.state().setup_ap_failure_return_due(now)) {
+            g_store.age_observation_if_due(now);
+        }
+    }
+
     // The privileged window's bounds — owner rulings 1 and C of this checkpoint.
     g_privileged.set_transaction_running(g_transaction_running, now_ms);
 
