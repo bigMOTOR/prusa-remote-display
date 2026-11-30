@@ -1077,6 +1077,16 @@ bool apply(AppState& state, const Event& event, const Timestamp now) {
                                   : PrinterValidationFailure{};
         return true;
 
+    case EventType::SetupAccessPointStartFailed:
+        // No session exists. The same physical action as after expiry can try again,
+        // but this cannot replace a device recovery or an exclusive operation.
+        if (state.provisioning != ProvisioningPhase::SetupRequired ||
+            state.device_operation != DeviceOperation::None) {
+            return false;
+        }
+        state.setup_reopen_available = true;
+        return true;
+
     case EventType::DemoMonitoringResumed:
         if (state.provisioning != ProvisioningPhase::SetupActive ||
             state.configuration.status != ConfigurationStatus::Valid) {

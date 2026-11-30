@@ -460,6 +460,8 @@ Presentation project(const AppState& state) {
     // The same seam, published rather than re-derived downstream — see the field's contract.
     view.observation_lost_eligible = subject_presentation_owns_panel(state);
     view.observation_lost_origin = state.loss_episode.origin;
+    view.demo_return_unavailable =
+        view.observation_lost_acknowledgement && state.demo_return == DemoReturnPhase::Unavailable;
 
     // Identity is configuration rather than telemetry, so it survives DEGRADED confidence — but
     // not the loss of observation. §9, as revised 2026-08-31, hides it at Printer Unavailable at
@@ -490,7 +492,8 @@ bool operator==(const Presentation& lhs, const Presentation& rhs) {
         lhs.setup_reopen_available != rhs.setup_reopen_available ||
         lhs.access_condition != rhs.access_condition || lhs.modal_surface != rhs.modal_surface ||
         lhs.ready_withheld != rhs.ready_withheld || lhs.user_demo != rhs.user_demo ||
-        lhs.returning_to_printer != rhs.returning_to_printer) {
+        lhs.returning_to_printer != rhs.returning_to_printer ||
+        lhs.demo_return_unavailable != rhs.demo_return_unavailable) {
         return false;
     }
 

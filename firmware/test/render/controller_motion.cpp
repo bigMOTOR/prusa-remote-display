@@ -567,6 +567,36 @@ int main(int argc, char** argv) {
             return live;
         };
 
+        constexpr auto waiting_context = "Waiting for a live update.";
+        constexpr auto loss_context = "Check printer power and address.";
+        const auto check_return_statement = [&](const char* title, const char* context) {
+            auto* const heading = label_named(lv_screen_active(), title);
+            auto* const body = label_named(lv_screen_active(), context);
+            require(heading && body &&
+                        lv_obj_get_style_text_opa(heading, LV_PART_MAIN) == LV_OPA_COVER &&
+                        lv_obj_get_style_text_opa(body, LV_PART_MAIN) >=
+                            ui::theme::opacity(ui::theme::Opacity::High),
+                    "first through settled post-demo frames keep both rows readable");
+            lv_obj_update_layout(heading);
+            lv_area_t heading_box{};
+            lv_area_t body_box{};
+            lv_obj_get_coords(heading, &heading_box);
+            lv_obj_get_coords(body, &body_box);
+            require(heading_box.y2 < body_box.y1 &&
+                        body_box.y2 < ui::theme::kCanvasContent.bottom(),
+                    "post-demo title and complete context fit without overlap");
+            const auto paper = lv_color_to_u16(ui::theme::colour(ui::theme::Colour::Background));
+            const auto icon_begin = pixels.cbegin() + ui::theme::kMessageSymbolPaintedTop * kWidth;
+            const auto icon_end = pixels.cbegin() + ui::theme::kMessageIdentityY * kWidth;
+            require(
+                std::any_of(icon_begin, icon_end, [paper](auto pixel) { return pixel != paper; }),
+                "post-demo icon is painted even on the first frame");
+            const auto clear_below_body = pixels.cbegin() + (body_box.y2 + 1) * kWidth;
+            require(std::all_of(clear_below_body, pixels.cend(),
+                                [paper](auto pixel) { return pixel == paper; }),
+                    "no Ready arc, old readings or other operational ink below post-demo copy");
+        };
+
         enum class Delayed { KnownProgress, MissingProgress, TransportFailure };
         std::uint64_t first_loss_digest = 0;
         for (const auto outcome :
@@ -581,6 +611,7 @@ int main(int argc, char** argv) {
                     "configured timed exit closes setup and waits for the printer");
             tick(0);
             verify_marker(false);
+            check_return_statement("Returning to printer…", waiting_context);
             auto* title = label_named(lv_screen_active(), "Returning to printer…");
             require(title != nullptr &&
                         lv_obj_get_style_text_opa(title, LV_PART_MAIN) == LV_OPA_COVER,
@@ -611,7 +642,14 @@ int main(int argc, char** argv) {
                 advance_visible(550, false);
                 require(digest() != first, "return cue shares the message entry motion");
                 if (has_progress) {
+                    check_return_statement("Returning to printer…", waiting_context);
                     save(out + "/return-wait-mid.rgb565");
+                    const auto middle = digest();
+                    advance_visible(550, false);
+                    check_return_statement("Returning to printer…", waiting_context);
+                    require(digest() != middle && !tick(16),
+                            "the waiting composition settles without idle work");
+                    save(out + "/return-wait-settled.rgb565");
                 }
                 constexpr std::string_view with_progress =
                     R"({"printer":{"state":"PRINTING","temp_nozzle":215,"temp_bed":60},)"
@@ -620,7 +658,8 @@ int main(int argc, char** argv) {
                     R"({"printer":{"state":"PRINTING","temp_nozzle":215,"temp_bed":60},)"
                     R"("job":{"id":173}})";
                 const auto received = validation::apply_status_body(
-                    port.live, has_progress ? with_progress : without_progress, at(32000), {1, 1});
+                    port.live, has_progress ? with_progress : without_progress,
+                    at(has_progress ? 32500U : 32000U), {1, 1});
                 require(received.decoded == prusalink::DecodeError::None && received.mutated &&
                             received.job_reported,
                         "the delayed branch receives a valid production-decoded status body");
@@ -650,14 +689,33 @@ int main(int argc, char** argv) {
                 port.dispatch(app_model::Event::connection_observed(at(35000), timeout));
                 tick(0);
                 verify_marker(false);
-                require(labels().count("Printer unavailable") == 1 &&
-                            labels().count("Returning to printer…") == 0,
-                        "genuine failure shows the ordinary unavailable copy immediately");
+                require(app_model::project(port.state()).demo_return_unavailable &&
+                            labels().count("Returning to printer…") == 0 &&
+                            labels().count(waiting_context) == 0 && labels().count("!") == 1,
+                        "only the post-demo loss uses the warning statement immediately");
+                check_return_statement("Printer unavailable", loss_context);
                 save(out + "/return-unavailable-first.rgb565");
                 first_loss_digest = digest();
-                advance_visible(2000, false);
-                require(digest() != first_loss_digest, "return-to-loss keeps the ordinary motion");
+                advance_visible(800, false);
+                check_return_statement("Printer unavailable", loss_context);
+                const auto middle = digest();
+                require(middle != first_loss_digest, "the loss action and mark visibly progress");
+                save(out + "/return-unavailable-mid.rgb565");
+                advance_visible(800, false);
+                check_return_statement("Printer unavailable", loss_context);
+                require(digest() != middle && !tick(16),
+                        "the loss statement settles on the existing acknowledgement clock");
                 save(out + "/return-unavailable-settled.rgb565");
+
+                const auto settled_loss = digest();
+                port.dispatch(app_model::Event::display_idle_timer_fired(at(55000)));
+                tick(0);
+                require(digest() == settled_loss && labels().count(loss_context) == 1,
+                        "post-demo loss retains only its last frame during the ordinary fade");
+                tick(ui::scene::kUnavailableOutgoingMs);
+                require(labels().count(loss_context) == 0 &&
+                            !ui::controller::report().observation_lost_acknowledged,
+                        "post-demo loss clears at the ordinary outgoing boundary");
             }
         }
 
@@ -675,7 +733,7 @@ int main(int argc, char** argv) {
         tick(0);
         verify_marker(false);
         require(digest() == first_loss_digest,
-                "direct loss and delayed loss begin from the same unobserved form");
+                "direct loss and delayed loss begin from the same post-demo statement");
         save(out + "/return-expired-first.rgb565");
 
         settle(*restarted);

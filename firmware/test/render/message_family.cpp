@@ -1588,6 +1588,29 @@ int main(int argc, char** argv) {
             "first-boot negative control keeps the original title-only screen");
     save_setup_phase("expired-first-boot-control");
 
+    prd::app_store::Store failed_ap;
+    (void)failed_ap.dispatch(prd::app_model::Event::configuration_observed(0ms, missing));
+    (void)failed_ap.dispatch(prd::app_model::Event::setup_access_point_start_failed(1ms));
+    (void)failed_ap.dispatch(
+        prd::app_model::Event::boot_phase(2ms, prd::app_model::BootPhase::Ready));
+    controller::apply(prd::app_model::project(failed_ap.state()));
+    require(tick(0), "boot AP start failure animates the physical retry cue");
+    check_reopen();
+    require(!same_code(pixels), "failed AP never publishes a QR at the regular position");
+    std::vector<std::uint16_t> failed_ap_previous(pixels.begin(), pixels.end());
+    save_setup_phase("ap-start-failed-first");
+    tick(550);
+    check_reopen();
+    require(!std::equal(pixels.begin(), pixels.end(), failed_ap_previous.begin()),
+            "AP retry cue advances visibly");
+    std::copy(pixels.begin(), pixels.end(), failed_ap_previous.begin());
+    save_setup_phase("ap-start-failed-middle");
+    tick(550);
+    check_reopen();
+    require(!std::equal(pixels.begin(), pixels.end(), failed_ap_previous.begin()) && !tick(16),
+            "AP retry cue settles without idle work");
+    save_setup_phase("ap-start-failed-settled");
+
     // A fresh store with no submission, failure, or validation history. Only opening
     // the AP creates the idle deadline. Render both sides of the real timer boundary.
     prd::app_store::Store untouched_setup;

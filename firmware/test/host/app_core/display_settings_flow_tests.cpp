@@ -268,6 +268,7 @@ TEST(DisplaySettingsFlowTests, AgedBodyUsesTheExistingLossBoundaryAndRetirement)
     EXPECT_FALSE(loss.returning_to_printer);
     EXPECT_TRUE(loss.observation_lost_acknowledgement);
     EXPECT_EQ(loss.observation_lost_origin, LossOriginForm::NoOperationalForm);
+    EXPECT_TRUE(loss.demo_return_unavailable);
     EXPECT_FALSE(loss.progress.known);
     EXPECT_FALSE(display_policy::holds_awake(port.state()));
     EXPECT_NE(display_policy::situation_of(port.state()), waiting_power);
@@ -275,6 +276,7 @@ TEST(DisplaySettingsFlowTests, AgedBodyUsesTheExistingLossBoundaryAndRetirement)
     port.dispatch(Event::display_idle_timer_fired(80012ms));
     EXPECT_TRUE(port.frames.back().view.observation_lost);
     EXPECT_FALSE(port.frames.back().view.observation_lost_acknowledgement);
+    EXPECT_FALSE(port.frames.back().view.demo_return_unavailable);
     port.tick(100s);
     EXPECT_FALSE(port.frames.back().view.returning_to_printer);
 }
@@ -339,6 +341,7 @@ TEST(DisplaySettingsFlowTests, FirstPollFailureOrSilentDeadlineEndsReturnWithout
         const auto loss = port.frames.back().view;
         EXPECT_FALSE(loss.returning_to_printer);
         EXPECT_TRUE(loss.observation_lost_acknowledgement);
+        EXPECT_TRUE(loss.demo_return_unavailable);
         EXPECT_FALSE(loss.progress.known);
         EXPECT_FALSE(port.state().printer.ever_observed);
 
@@ -346,6 +349,13 @@ TEST(DisplaySettingsFlowTests, FirstPollFailureOrSilentDeadlineEndsReturnWithout
             61000ms, prd::test::printer_snapshot(PrinterState::Printing, 1)));
         EXPECT_EQ(port.frames.back().view.subject, SubjectState::Printing);
         EXPECT_FALSE(port.frames.back().view.observation_lost);
+        EXPECT_FALSE(port.frames.back().view.demo_return_unavailable);
+
+        port.dispatch(Event::confidence_aged(121001ms));
+        EXPECT_TRUE(port.frames.back().view.observation_lost);
+        EXPECT_TRUE(port.frames.back().view.observation_lost_acknowledgement);
+        EXPECT_FALSE(port.frames.back().view.demo_return_unavailable);
+        EXPECT_EQ(port.frames.back().view.observation_lost_origin, LossOriginForm::Printing);
     }
 }
 

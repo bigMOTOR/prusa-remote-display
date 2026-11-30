@@ -1877,8 +1877,7 @@ bool step_start_access_point(void* /*context*/) {
     }
 
     diagnostics::log(diagnostics::LogLevel::Error, diagnostics::tag::kNetwork,
-                     "setup access point did not start; the device cannot be provisioned "
-                     "on this boot");
+                     "setup access point did not start");
     return false;
 }
 
@@ -1970,9 +1969,9 @@ void start_setup_ap(const std::uint32_t now_ms) {
     const setup_entry::Outcome outcome = setup_entry::begin(kSetupSteps, nullptr);
 
     if (outcome == setup_entry::Outcome::AccessPointUnavailable) {
-        // The phase stays SetupRequired. SetupFailed describes a setup flow that ran and did not
-        // succeed; there is no flow to have failed here, and claiming one would put a state in
-        // front of the user that nothing can clear.
+        // begin() already cleared the unpublished session. This is not SetupFailed:
+        // there is no setup page to retry from. Offer the physical setup action instead.
+        dispatch(app_model::Event::setup_access_point_start_failed(platform::monotonic_time()));
         return;
     }
 
@@ -1987,6 +1986,11 @@ void start_setup_ap(const std::uint32_t now_ms) {
 
     dispatch(app_model::Event::provisioning_phase(platform::monotonic_time(),
                                                   app_model::ProvisioningPhase::SetupActive));
+
+    // A deliberate recovery entry only leaves recovery once there is a usable AP.
+    if (g_store.state().recovery_mode) {
+        dispatch(app_model::Event::recovery_mode_exited(platform::monotonic_time()));
+    }
 }
 
 // A validated submission, handed over by the provisioning server on ITS task.
@@ -3845,23 +3849,6 @@ void local_interface_tick() {
 
         diagnostics::log(diagnostics::LogLevel::Info, diagnostics::tag::kProvisioning,
                          "deliberate reconfiguration requested; raising a fresh setup session");
-
-        // ⬅️ AND RECOVERY IS OVER — MILESTONE 3.11 T18. The long press is ADR-0008 decision 3's
-        // physical-presence act, so from here the device is in setup, not waiting in recovery.
-        // Until this dispatch existed the only thing that cleared the condition was a reboot
-        // (reducer's BootPhase::Starting), so RecoveryMode outlived its own meaning: the scene's
-        // recovery branch returns early, and it went on drawing §8's Status Message with all three
-        // session rows cleared while a live session sat behind it — a panel telling the reader to
-        // hold the button to start setup, with the password they needed withheld.
-        //
-        // ⛔ GUARDED, BECAUSE THE ORDINARY RE-ENTRY IS THE COMMON CASE. RecoveryModeExited always
-        // reports a change, so dispatching it unconditionally would bump the store revision and
-        // re-render on every long press that had nothing to leave.
-        //
-        // The event already existed and was already reduced and tested; nothing dispatched it.
-        if (g_store.state().recovery_mode) {
-            dispatch(app_model::Event::recovery_mode_exited(platform::monotonic_time()));
-        }
 
         // ⛔ THE TICK'S OWN now_ms, WHICH IS THE WHOLE POINT. The expiry check a few lines below
         // subtracts the session's activity moment from this same value, so a session begun here

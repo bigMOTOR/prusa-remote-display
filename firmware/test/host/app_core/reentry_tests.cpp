@@ -88,6 +88,49 @@ TEST(ReentryTests, DirectSetupRequiredWithoutOpenSessionDoesNotOfferReopen) {
     EXPECT_FALSE(project(state).setup_reopen_available);
 }
 
+TEST(ReentryTests, ActualAccessPointFailureOffersPhysicalRetryUntilAnAccessPointStarts) {
+    using namespace std::chrono_literals;
+    using namespace app_model;
+    ConfigurationObservation missing;
+    missing.status = ConfigurationStatus::Missing;
+    auto state = reduce(AppState{}, Event::configuration_observed(0ms, missing));
+    EXPECT_FALSE(project(state).setup_reopen_available);
+
+    // Cold bootstrap can fail to start the AP before the boot has reported Ready.
+    state = reduce(state, Event::setup_access_point_start_failed(1ms));
+    state = reduce(state, Event::boot_phase(2ms, BootPhase::Ready));
+    EXPECT_EQ(state.provisioning, ProvisioningPhase::SetupRequired);
+    EXPECT_EQ(state.setup_failure, PrinterValidationFailure{});
+    EXPECT_TRUE(project(state).setup_reopen_available);
+
+    state = reduce(state, Event::provisioning_phase(3ms, ProvisioningPhase::SetupRequired));
+    state = reduce(state, Event::setup_access_point_start_failed(4ms));
+    EXPECT_TRUE(project(state).setup_reopen_available);
+    state = reduce(state, Event::provisioning_phase(5ms, ProvisioningPhase::SetupActive));
+    EXPECT_FALSE(project(state).setup_reopen_available);
+
+    // The fact applies only to an attempt that did not open a session; not to a submit
+    // failure, unrelated inactive monitoring, or a higher-priority device recovery.
+    for (const auto phase :
+         {ProvisioningPhase::Inactive, ProvisioningPhase::SetupActive,
+          ProvisioningPhase::ValidatingConfiguration, ProvisioningPhase::SetupFailed}) {
+        const auto other = reduce(state, Event::provisioning_phase(6ms, phase));
+        EXPECT_EQ(reduce(other, Event::setup_access_point_start_failed(other.last_event_at)),
+                  other);
+    }
+    const auto waiting =
+        reduce(state, Event::provisioning_phase(8ms, ProvisioningPhase::SetupRequired));
+    const auto recovery = reduce(waiting, Event::recovery_mode_entered(9ms));
+    const auto fault =
+        reduce(waiting, Event::device_fault(9ms, DeviceFaultReason::WifiUnavailable));
+    for (const auto& higher_priority : {recovery, fault}) {
+        EXPECT_EQ(reduce(higher_priority,
+                         Event::setup_access_point_start_failed(higher_priority.last_event_at)),
+                  higher_priority);
+        EXPECT_FALSE(project(higher_priority).setup_reopen_available);
+    }
+}
+
 TEST(ReentryTests, OpenedConfiguredOrRecoverySessionsDoNotOfferReopenOnExpiry) {
     using namespace std::chrono_literals;
     using namespace app_model;

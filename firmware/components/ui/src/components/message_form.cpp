@@ -213,14 +213,15 @@ bool MessageForm::build(lv_obj_t* const parent) {
 }
 
 void MessageForm::set_statement(const text::TextId title, const text::TextId explanation,
-                                const text::MessageTone tone, const std::string_view subject) {
+                                const text::MessageTone tone, const std::string_view subject,
+                                const bool immediate_title) {
     if (title_ == nullptr) {
         return;
     }
 
     statement_ = true;
-    if (immediate_acquisition_title_) {
-        immediate_acquisition_title_ = false;
+    if (immediate_title_ != immediate_title) {
+        immediate_title_ = immediate_title;
         level_ = -1;
     }
 
@@ -268,8 +269,8 @@ void MessageForm::set_acquisition(const std::string_view title, const bool retur
     }
 
     statement_ = false;
-    if (immediate_acquisition_title_ != returning_from_demo) {
-        immediate_acquisition_title_ = returning_from_demo;
+    if (immediate_title_ != returning_from_demo) {
+        immediate_title_ = returning_from_demo;
         level_ = -1;
     }
 
@@ -282,8 +283,15 @@ void MessageForm::set_acquisition(const std::string_view title, const bool retur
     }
     set_label(title_, title);
 
-    set_label(explanation_, "");
-    show_object(explanation_, false);
+    if (returning_from_demo) {
+        set_label(explanation_, text::lookup(text::TextId::DemoReturnWaiting));
+        lv_obj_update_layout(title_);
+        lv_obj_set_y(explanation_, theme::kMessageTitleY + lv_obj_get_height(title_) +
+                                       theme::kMessageExplanationGap);
+    } else {
+        set_label(explanation_, "");
+    }
+    show_object(explanation_, returning_from_demo);
 
     lv_obj_set_style_line_color(outline_[0], theme::colour(theme::Colour::Accent), LV_PART_MAIN);
 }
@@ -378,9 +386,8 @@ void MessageForm::paint(const std::int32_t level) {
     painted_mix_ = mix_;
 
     for (auto* const label : {identity_, title_, explanation_}) {
-        const auto text_level = label == title_ && immediate_acquisition_title_
-                                    ? theme::opacity(theme::Opacity::Full)
-                                    : level;
+        const auto text_level =
+            label == title_ && immediate_title_ ? theme::opacity(theme::Opacity::Full) : level;
         theme::apply_text_level(label, theme::Opacity::Full, text_level);
     }
 

@@ -61,7 +61,7 @@ class MessageForm {
     // below the title box it actually laid out, and the warning symbol in `tone`. `subject` names
     // the caller in the overflow diagnostic, so a report still says which text outgrew its budget.
     void set_statement(text::TextId title, text::TextId explanation, text::MessageTone tone,
-                       std::string_view subject);
+                       std::string_view subject, bool immediate_title = false);
 
     // The acquisition composition: §9's 28 px title, the printer outline, no explanation. The
     // text is passed rather than looked up because the accepted dot loop rewrites it in place.
@@ -123,7 +123,7 @@ class MessageForm {
     double painted_mix_{-1};
     std::int32_t level_{-1};
     bool statement_{false};
-    bool immediate_acquisition_title_{false};
+    bool immediate_title_{false};
 };
 
 } // namespace prd::ui::component

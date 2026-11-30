@@ -61,6 +61,9 @@ std::string_view log_label(const EventType type) {
     case EventType::ProvisioningPhaseObserved:
         return "provisioning-phase-observed";
 
+    case EventType::SetupAccessPointStartFailed:
+        return "setup-access-point-start-failed";
+
     case EventType::DemoMonitoringResumed:
         return "demo-monitoring-resumed";
 
@@ -176,6 +179,10 @@ Event Event::provisioning_phase(const Timestamp moment, const ProvisioningPhase 
     Event event = make(EventType::ProvisioningPhaseObserved, moment);
     event.provisioning = {phase, failure};
     return event;
+}
+
+Event Event::setup_access_point_start_failed(const Timestamp moment) {
+    return make(EventType::SetupAccessPointStartFailed, moment);
 }
 
 Event Event::setup_session_expired(const Timestamp moment, const ProvisioningPhase fallback) {

@@ -312,6 +312,8 @@ struct Presentation {
     // Only the bounded synthetic user demo decorates this presentation.
     bool user_demo{false};
     bool returning_to_printer{false};
+    // This acknowledgement belongs to an exit from configured demo, not an ordinary loss.
+    bool demo_return_unavailable{false};
 
     // Firmware update progress, kept separate from `progress` because Production
     // UI §9 forbids representing it with the operational Progress Ring.

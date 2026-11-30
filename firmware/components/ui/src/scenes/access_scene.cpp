@@ -32,6 +32,7 @@ void AccessScene::set_visible(bool visible) {
     visible_ = visible;
     form_.show(visible);
     if (visible) {
+        demo_unavailable_ = false;
         clock_.arm();
         running_ = true;
         paint(0);
@@ -114,10 +115,35 @@ void AccessScene::apply(const app_model::Presentation& presentation) {
     paint(entry_level);
 }
 
+void AccessScene::paint_demo_unavailable(const std::int32_t level) {
+    if (!demo_unavailable_) {
+        form_.set_statement(text::TextId::StatusPrinterUnavailable,
+                            text::TextId::SetupCheckPrinterPower, text::MessageTone::Warning,
+                            "the post-demo printer loss text", true);
+        form_.set_identity({});
+        form_.set_symbol(1.0);
+        form_.show(true);
+        demo_unavailable_ = true;
+    }
+    form_.paint(level);
+}
+
+void AccessScene::hide_demo_unavailable() {
+    if (demo_unavailable_) {
+        demo_unavailable_ = false;
+        form_.show(false);
+    }
+}
+
 void AccessScene::paint(std::int32_t level) {
     level_ = level;
     form_.set_symbol(icon_mix_);
-    form_.paint(level);
+    // The printer outline and live-update context accompany the immediate title,
+    // even at the beginning of the existing one-shot entrance.
+    const auto first_visible = theme::opacity(theme::Opacity::High);
+    const auto full = theme::opacity(theme::Opacity::Full);
+    form_.paint(returning_from_demo_ ? first_visible + ((full - first_visible) * level / full)
+                                     : level);
 }
 
 bool AccessScene::step_dots(bool panel_visible, std::uint32_t now) {

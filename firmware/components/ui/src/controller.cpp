@@ -92,10 +92,18 @@ bool g_panel_visible = false;
 app_model::LossOriginForm g_ack_origin = app_model::LossOriginForm::Ready;
 std::optional<scene::FormPosition> g_ack_start{};
 bool g_ack_show_copy_immediately = false;
+bool g_ack_is_demo_return = false;
 
 bool paint_loss_phase(const std::uint32_t elapsed) {
     auto phase = g_ack_start ? scene::phase_from_position(g_ack_origin, *g_ack_start, elapsed)
                              : scene::phase_at(g_ack_origin, elapsed);
+    if (g_ack_is_demo_return) {
+        const auto first_visible = theme::opacity(theme::Opacity::High);
+        const auto full = theme::opacity(theme::Opacity::Full);
+        const auto level = first_visible + ((full - first_visible) * phase.copy_alpha / full);
+        g_access.paint_demo_unavailable(level);
+        return phase.settled;
+    }
     if (g_ack_show_copy_immediately) {
         phase.copy_alpha = theme::opacity(theme::Opacity::Full);
     }
@@ -124,7 +132,9 @@ void hide_acknowledgement() {
     g_entry.clear();
     g_ack_start.reset();
     g_ack_show_copy_immediately = false;
+    g_ack_is_demo_return = false;
     g_observation_lost.hide();
+    g_access.hide_demo_unavailable();
 }
 
 app_model::Presentation g_applied{};
@@ -392,7 +402,11 @@ void apply(const app_model::Presentation& presentation) {
         // implementation, and it should be visible in the log rather than inferred
         // from a blank panel — and, in the validation profile, on the panel too.
         ++g_report.unimplemented;
-        annotate(&presentation);
+        const bool show_demo_loss =
+            presentation.demo_return_unavailable ||
+            (g_ack_is_demo_return && !presentation.observation_lost_acknowledgement &&
+             presentation.observation_lost && presentation.observation_lost_eligible);
+        annotate(show_demo_loss ? nullptr : &presentation);
     }
 
     // The transient acknowledgement, applied AFTER the scene so it is the last word on what is
@@ -421,6 +435,13 @@ void apply(const app_model::Presentation& presentation) {
             g_ack_running = true;
             g_ack_show_copy_immediately =
                 g_has_applied && (g_applied.user_demo || g_applied.returning_to_printer);
+
+            g_ack_is_demo_return = presentation.demo_return_unavailable;
+            if (g_ack_is_demo_return) {
+                g_observation_lost.hide();
+            } else {
+                g_access.hide_demo_unavailable();
+            }
 
             // ⛔ ARMED, NOT STARTED. The model may have published this while the panel is still
             // dark; stamping a start here is what would let the whole entry run behind a backlight
@@ -547,7 +568,7 @@ Report report() {
     //
     // Still no LVGL call: visible() is a plain retained bool, which is what keeps this read-back
     // usable from outside the render task.
-    g_report.observation_lost_acknowledged = g_observation_lost.visible();
+    g_report.observation_lost_acknowledged = g_ack_is_demo_return || g_observation_lost.visible();
 
     return g_report;
 }

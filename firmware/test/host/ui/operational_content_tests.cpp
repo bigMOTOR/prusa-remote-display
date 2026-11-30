@@ -491,7 +491,9 @@ TEST(OperationalContentTests, PreparingsSubtitleCannotReturnWithoutAMachineSuppl
     // The setup expiry action belongs exclusively to the provisioning scene.
     constexpr auto kSetupReopenActionIndex = kDemoReturnTitleIndex + 1;
     EXPECT_EQ(prd::ui::text::text_id_at(kSetupReopenActionIndex), TextId::SetupReopenAction);
-    EXPECT_EQ(kTextIdCount, kSetupReopenActionIndex + 1)
+    constexpr auto kDemoReturnWaitingIndex = kSetupReopenActionIndex + 1;
+    EXPECT_EQ(prd::ui::text::text_id_at(kDemoReturnWaitingIndex), TextId::DemoReturnWaiting);
+    EXPECT_EQ(kTextIdCount, kDemoReturnWaitingIndex + 1)
         << "a catalogue entry was added; if it is a Preparing subtitle, "
            "API Research Report §16.4 has to have been superseded first";
     for (std::size_t index = 0; index < kSetupFailureTitles.size(); ++index) {
