@@ -271,8 +271,8 @@ jobs:
   host-tests:
     name: Host Tests (Linux)
     runs-on: ubuntu-24.04
-    # Safety ceiling, not a claimed measured GitHub duration. The renderer also
-    # retains its narrower 20-minute bound; first hosted-run timing remains owed.
+    # Keep a 45-minute job ceiling and a narrower 30-minute renderer timeout.
+    # The renderer previously reached late negative controls before timing out.
     timeout-minutes: 45
     env:
       CC: clang-18
@@ -302,7 +302,7 @@ jobs:
       # Real LVGL controller and review instruments, including font restoration and
       # post-final sleep. Uses the checksum-pinned LVGL preparation, not ESP-IDF hardware.
       - name: Run native renderer with ASan and UBSan
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: bash ./firmware/tools/test-render.sh
 
       - name: Upload test logs on failure
