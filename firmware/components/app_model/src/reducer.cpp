@@ -1062,12 +1062,14 @@ bool apply(AppState& state, const Event& event, const Timestamp now) {
         return true;
 
     case EventType::ProvisioningPhaseObserved:
-        // Keep the cue through a reopen attempt until the new access point is actually up.
+        // An opened setup session can expire even if nothing was submitted. A direct
+        // SetupRequired observation is not expiry. Keep the cue until a new AP is up.
         state.setup_reopen_available =
             event.provisioning.phase == ProvisioningPhase::SetupRequired &&
             (state.setup_reopen_available ||
              (event.provisioning.session_expired &&
-              (state.provisioning == ProvisioningPhase::SetupFailed ||
+              (state.provisioning == ProvisioningPhase::SetupActive ||
+               state.provisioning == ProvisioningPhase::SetupFailed ||
                state.provisioning == ProvisioningPhase::ValidatingConfiguration)));
         state.provisioning = event.provisioning.phase;
         state.setup_failure = state.provisioning == ProvisioningPhase::SetupFailed

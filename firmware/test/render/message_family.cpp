@@ -1284,7 +1284,8 @@ int main(int argc, char** argv) {
                    "setup phase frame writes");
     };
 
-    const auto check_validation_clearance = [&](const char* sample) {
+    const auto check_validation_clearance = [&](const char* sample,
+                                                const lv_font_t* expected_font) {
         auto* const title = visible_label(lv_screen_active(), "Checking that network");
         auto* const network = visible_label(lv_screen_active(), "Network");
         require(title && network, "ordinary validation shows both the title and Network");
@@ -1292,12 +1293,17 @@ int main(int argc, char** argv) {
         lv_area_t network_box{};
         lv_obj_get_coords(title, &title_box);
         lv_obj_get_coords(network, &network_box);
-        std::printf("ordinary validating %s: title %d,%d-%d,%d; Network top %d; %d clear rows\n",
+        std::printf("validating %s: title %d,%d-%d,%d; Network top %d; %d clear rows; opacity %u\n",
                     sample, title_box.x1, title_box.y1, title_box.x2, title_box.y2, network_box.y1,
-                    network_box.y1 - title_box.y2 - 1);
+                    network_box.y1 - title_box.y2 - 1,
+                    static_cast<unsigned>(lv_obj_get_style_text_opa(title, LV_PART_MAIN)));
+        require(!expected_font || lv_obj_get_style_text_font(title, LV_PART_MAIN) == expected_font,
+                "checking title keeps the role of its session layout");
         require(title_box.y2 + theme::kSpace1 < network_box.y1,
-                "ordinary checking title clears the Network caption");
+                "checking title clears the Network caption");
     };
+    const auto* const body = prd::ui::fonts::for_role(theme::TextRole::Body);
+    const auto* const state_title = prd::ui::fonts::for_role(theme::TextRole::StateTitle);
 
     Presentation validating = setup;
     validating.provisioning = ProvisioningPhase::ValidatingConfiguration;
@@ -1317,7 +1323,7 @@ int main(int argc, char** argv) {
     }
     require(same_code(pixels), "the QR does not move or dim when validation begins");
     const auto validating_first = pixels;
-    check_validation_clearance("first");
+    check_validation_clearance("regular +0ms", body);
     save_setup_phase("first");
     tick(304);
     require(pixels != validating_first, "the internal phase title resolves visibly");
@@ -1325,7 +1331,7 @@ int main(int argc, char** argv) {
     require(setup_phase_qr_flushes == 0,
             "the QR block has no flushed area during the phase transition");
     const auto validating_held = pixels;
-    check_validation_clearance("middle");
+    check_validation_clearance("regular +304ms", body);
     save_setup_phase("middle");
     controller::note_panel_visible(false);
     const auto held_flushes = flushes;
@@ -1342,7 +1348,7 @@ int main(int argc, char** argv) {
     require(same_code(pixels), "the QR is unchanged at the new endpoint");
     require(setup_phase_qr_flushes == 0,
             "the QR block has no flushed area during the phase transition");
-    check_validation_clearance("settled");
+    check_validation_clearance("regular settled", body);
     save_setup_phase("settled");
     watch_setup_phase_qr = false;
 
@@ -1450,20 +1456,14 @@ int main(int argc, char** argv) {
                 "retry retires advice immediately");
     }
     save_setup_phase("retry-first");
-    const auto retry_copy_clears_network = [&] {
-        auto* const title = visible_label(setup_screen, "Checking that network");
-        auto* const network = visible_label(setup_screen, "Network");
-        require(title != nullptr && network != nullptr, "retry shows checking and network");
-        lv_area_t title_box{};
-        lv_area_t network_box{};
-        lv_obj_get_coords(title, &title_box);
-        lv_obj_get_coords(network, &network_box);
-        require(title_box.y2 + theme::kSpace1 < network_box.y1,
-                "post-failure checking title clears the network caption");
-    };
-    retry_copy_clears_network();
-    tick(1100);
-    retry_copy_clears_network();
+    check_validation_clearance("retry +0ms", state_title);
+    tick(304);
+    check_validation_clearance("retry +304ms", state_title);
+    save_setup_phase("retry-middle");
+    tick(1120);
+    require(!tick(16), "the retry validation title settles without idle work");
+    check_validation_clearance("retry settled", state_title);
+    save_setup_phase("retry-settled");
     require(same_code(pixels, kFailureQrTop), "retry leaves the complete QR byte-identical");
 
     controller::apply(setup);
@@ -1588,6 +1588,63 @@ int main(int argc, char** argv) {
             "first-boot negative control keeps the original title-only screen");
     save_setup_phase("expired-first-boot-control");
 
+    // A fresh store with no submission, failure, or validation history. Only opening
+    // the AP creates the idle deadline. Render both sides of the real timer boundary.
+    prd::app_store::Store untouched_setup;
+    (void)untouched_setup.dispatch(prd::app_model::Event::configuration_observed(0ms, missing));
+    (void)untouched_setup.dispatch(
+        prd::app_model::Event::boot_phase(1ms, prd::app_model::BootPhase::Ready));
+    controller::set_setup_session(session);
+    reentry::PrivilegedSession open_idle;
+    constexpr auto open_ms = 10U;
+    constexpr auto no_submit_expiry_ms = open_ms + reentry::kIdleLifetimeMs;
+    open_idle.begin(open_ms);
+    (void)untouched_setup.dispatch(
+        prd::app_model::Event::provisioning_phase(10ms, ProvisioningPhase::SetupActive));
+    controller::apply(prd::app_model::project(untouched_setup.state()));
+    tick(0);
+    tick(1120);
+    require(!open_idle.expired(no_submit_expiry_ms - 1) && same_code(pixels) &&
+                visible_label(setup_screen, "Join this network"),
+            "an untouched setup AP still offers its QR one millisecond before expiry");
+    save_setup_phase("idle-no-submission-before");
+
+    require(open_idle.expired(no_submit_expiry_ms), "an untouched AP expires at its idle deadline");
+    controller::clear_setup_session();
+    open_idle.end();
+    (void)untouched_setup.dispatch(prd::app_model::Event::setup_session_expired(
+        std::chrono::milliseconds{no_submit_expiry_ms}, after_idle.phase));
+    controller::apply(prd::app_model::project(untouched_setup.state()));
+    const auto measure_idle_cue = [&](const char* sample, const char* frame) {
+        check_reopen();
+        require(!same_code(pixels), "expiry also retires the QR at its regular position");
+        auto* const title = visible_label(setup_screen, "Setup required");
+        auto* const action = visible_label(setup_screen, reopen_copy);
+        lv_area_t title_box{};
+        lv_area_t action_box{};
+        lv_obj_get_coords(title, &title_box);
+        lv_obj_get_coords(action, &action_box);
+        std::printf("no-submission idle %s: title %d,%d-%d,%d, opacity %u; "
+                    "action %d,%d-%d,%d, opacity %u\n",
+                    sample, title_box.x1, title_box.y1, title_box.x2, title_box.y2,
+                    static_cast<unsigned>(lv_obj_get_style_text_opa(title, LV_PART_MAIN)),
+                    action_box.x1, action_box.y1, action_box.x2, action_box.y2,
+                    static_cast<unsigned>(lv_obj_get_style_text_opa(action, LV_PART_MAIN)));
+        save_setup_phase(frame);
+    };
+    require(tick(0), "real idle expiry without a submission animates the reopen cue");
+    measure_idle_cue("+0ms", "idle-no-submission-first");
+    std::vector<std::uint16_t> idle_previous(pixels.begin(), pixels.end());
+    tick(352);
+    measure_idle_cue("+352ms", "idle-no-submission-middle");
+    require(!std::equal(pixels.begin(), pixels.end(), idle_previous.begin()),
+            "the no-submission idle cue advances from its first frame");
+    std::copy(pixels.begin(), pixels.end(), idle_previous.begin());
+    tick(800);
+    require(!std::equal(pixels.begin(), pixels.end(), idle_previous.begin()) && !tick(16),
+            "the no-submission idle cue settles");
+    measure_idle_cue("settled", "idle-no-submission-settled");
+
     // Receive a failure while the regular scene itself is still entering from a different scene.
     blank();
     controller::set_setup_session(session);
@@ -1607,7 +1664,7 @@ int main(int argc, char** argv) {
             "an interrupted offer keeps the same bounded path");
     controller::apply(validating);
     tick(0);
-    retry_copy_clears_network();
+    check_validation_clearance("retry interrupts in-flight failure", nullptr);
     require(recovery_qr_top(settled_setup) == interrupted_top &&
                 !visible_label(setup_screen, "Printer response incomplete") &&
                 !visible_label(setup_screen, "Retry on the setup page."),

@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Mykola Fiantsev
 // SPDX-License-Identifier: GPL-3.0-only
 
+#include <chrono>
 #include <cstdint>
 
 #include <gtest/gtest.h>
 
+#include "app_model/presentation.hpp"
+#include "app_model/reducer.hpp"
 #include "reentry.hpp"
 
 // The privileged setup session's bounded idle lifetime — Milestone 3.10, owner rulings 1 and C.
@@ -38,6 +41,77 @@ TEST(ReentryTests, ASessionExpiresAfterItsIdleLifetime) {
     EXPECT_FALSE(session.expired(0));
     EXPECT_FALSE(session.expired(kIdleLifetimeMs - 1));
     EXPECT_TRUE(session.expired(kIdleLifetimeMs));
+}
+
+TEST(ReentryTests, OpenedUnconfiguredSessionExpiresWithoutASubmissionAndOffersReopen) {
+    using namespace std::chrono_literals;
+    using namespace app_model;
+    ConfigurationObservation missing;
+    missing.status = ConfigurationStatus::Missing;
+    auto state = reduce(AppState{}, Event::configuration_observed(0ms, missing));
+    PrivilegedSession session;
+    session.begin(10);
+    state = reduce(state, Event::provisioning_phase(10ms, ProvisioningPhase::SetupActive));
+    constexpr auto expiry = 10 + kIdleLifetimeMs;
+
+    ASSERT_FALSE(session.expired(expiry - 1));
+    EXPECT_FALSE(project(state).setup_reopen_available);
+    ASSERT_TRUE(session.expired(expiry));
+    session.end();
+    const auto fallback = after_expiry(false, ProvisioningDecision::StartSetup);
+    const auto expired_at = std::chrono::milliseconds{expiry};
+    state = reduce(state, Event::setup_session_expired(expired_at, fallback.phase));
+
+    EXPECT_EQ(state.provisioning, ProvisioningPhase::SetupRequired);
+    EXPECT_TRUE(project(state).setup_reopen_available);
+    // The start attempt announces SetupRequired before knowing whether the AP opens.
+    state = reduce(state, Event::provisioning_phase(expired_at + 1ms, fallback.phase));
+    EXPECT_TRUE(project(state).setup_reopen_available);
+    state = reduce(state, Event::provisioning_phase(expired_at + 2ms, fallback.phase));
+    EXPECT_TRUE(project(state).setup_reopen_available);
+    state =
+        reduce(state, Event::provisioning_phase(expired_at + 3ms, ProvisioningPhase::SetupActive));
+    EXPECT_FALSE(project(state).setup_reopen_available);
+}
+
+TEST(ReentryTests, DirectSetupRequiredWithoutOpenSessionDoesNotOfferReopen) {
+    using namespace std::chrono_literals;
+    using namespace app_model;
+    auto state =
+        reduce(AppState{}, Event::provisioning_phase(0ms, ProvisioningPhase::SetupRequired));
+    EXPECT_FALSE(project(state).setup_reopen_available);
+    // Defensive replay: even an expiry event cannot invent a previously opened session.
+    state = reduce(state, Event::setup_session_expired(1ms, ProvisioningPhase::SetupRequired));
+    EXPECT_FALSE(project(state).setup_reopen_available);
+    state = reduce(state, Event::provisioning_phase(2ms, ProvisioningPhase::SetupActive));
+    state = reduce(state, Event::provisioning_phase(3ms, ProvisioningPhase::SetupRequired));
+    EXPECT_FALSE(project(state).setup_reopen_available);
+}
+
+TEST(ReentryTests, OpenedConfiguredOrRecoverySessionsDoNotOfferReopenOnExpiry) {
+    using namespace std::chrono_literals;
+    using namespace app_model;
+    for (const auto origin :
+         {ProvisioningDecision::NotRequired, ProvisioningDecision::DeferredToRecovery}) {
+        const bool configured = origin == ProvisioningDecision::NotRequired;
+        ConfigurationObservation configuration;
+        configuration.status =
+            configured ? ConfigurationStatus::Valid : ConfigurationStatus::Missing;
+        auto state = reduce(AppState{}, Event::configuration_observed(0ms, configuration));
+        state = reduce(state, Event::provisioning_phase(1ms, ProvisioningPhase::SetupActive));
+        PrivilegedSession session;
+        session.begin(1);
+        ASSERT_TRUE(session.expired(1 + kIdleLifetimeMs));
+        const auto fallback = after_expiry(configured, origin);
+        const auto expired_at = std::chrono::milliseconds{1 + kIdleLifetimeMs};
+        state = reduce(state, Event::setup_session_expired(expired_at, fallback.phase));
+        if (fallback.return_to_recovery) {
+            state = reduce(state, Event::recovery_mode_entered(expired_at));
+        }
+        EXPECT_EQ(state.provisioning, ProvisioningPhase::Inactive);
+        EXPECT_EQ(state.recovery_mode, !configured);
+        EXPECT_FALSE(project(state).setup_reopen_available);
+    }
 }
 
 // ⛔ THE ONE THAT MATTERS. An abandoned browser polling for an hour touches nothing here, because
