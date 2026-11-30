@@ -51,7 +51,7 @@ DEFS=(-DPRD_ASAN_MODE="$MODE" -DLV_CONF_INCLUDE_SIMPLE -DPRD_QR_TEMP_AUDIT)
 # Restore the old title layout from dbdc99b619a6991ae9750c6a2f13b3218ed85b62
 # (provisioning_scene.cpp blob a783dd831480d078d7b40c8100b03a9d6a1b978f).
 # This source tree is the result of applying the cumulative patch d7dcdaf00e04d9963d84b8d45e13f4d923f669ed2f7eda6b0fdbfa7e79724b33.
-# Leave the QR, action and row paths alone.
+# Preserve the current checking title, QR, action and rows.
 restore_setup_title_snap() {
  python3 - "$1" "$2" <<'PY'
 from pathlib import Path
@@ -59,7 +59,7 @@ import sys
 
 source, destination = map(Path, sys.argv[1:])
 code = source.read_text()
-start = "    const auto width = progress == 0 ? kColumnWidth : theme::kCanvasContent.width;\n"
+start = "    const auto width = checking ? kCheckingTitleWidth\n"
 end = "    // Keep the approved full-width action below the title once its own box is clear.\n"
 before, found_start, after_start = code.partition(start)
 motion, found_end, after = after_start.partition(end)
@@ -67,13 +67,17 @@ if (not found_start or not found_end or code.count(start) != 1 or code.count(end
         or "recovery_title_motion_.update(title_," not in motion):
     raise SystemExit("setup title snap control: production title placement has changed")
 destination.write_text(before + """    const bool full_title = qr_y >= kFailureTitleY + theme::kLineTitle;
-    const auto width = full_title ? theme::kCanvasContent.width : kColumnWidth;
+    const auto width = checking ? kCheckingTitleWidth
+                                : (full_title ? theme::kCanvasContent.width : kColumnWidth);
+    const auto role = (checking || full_title) ? theme::TextRole::StateTitle
+                                              : theme::TextRole::Body;
     if (lv_obj_get_style_width(title_, LV_PART_MAIN) != width) {
         lv_obj_set_width(title_, width);
-        theme::apply_text_style(title_,
-                                full_title ? theme::TextRole::StateTitle : theme::TextRole::Body,
-                                theme::Colour::Primary);
     }
+    if (lv_obj_get_style_text_font(title_, LV_PART_MAIN) != fonts::for_role(role)) {
+        theme::apply_text_style(title_, role, theme::Colour::Primary);
+    }
+    recovery_title_motion_.stop(title_);
 """ + found_end + after)
 PY
 }

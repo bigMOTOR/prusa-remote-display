@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <set>
 
@@ -12,6 +13,7 @@
 #include "scenes/operational_content.hpp"
 #include "scenes/operational_energy.hpp"
 #include "support/state_builders.hpp"
+#include "text/scene_text.hpp"
 #include "text/text.hpp"
 
 // The per-state content suite — the whole operational family's Phase D scene decisions.
@@ -493,7 +495,20 @@ TEST(OperationalContentTests, PreparingsSubtitleCannotReturnWithoutAMachineSuppl
     EXPECT_EQ(prd::ui::text::text_id_at(kSetupReopenActionIndex), TextId::SetupReopenAction);
     constexpr auto kDemoReturnWaitingIndex = kSetupReopenActionIndex + 1;
     EXPECT_EQ(prd::ui::text::text_id_at(kDemoReturnWaitingIndex), TextId::DemoReturnWaiting);
-    EXPECT_EQ(kTextIdCount, kDemoReturnWaitingIndex + 1)
+    // Both recovery causes are titles in provisioning, separate from operational activity.
+    constexpr auto kSetupRecoveryTitleIndex = kDemoReturnWaitingIndex + 1;
+    constexpr std::array kSetupRecoveryTitles{
+        TextId::SetupNetworkStartFailed,
+        TextId::SetupSessionExpired,
+    };
+    constexpr auto& provisioning_ids = prd::ui::text::kProvisioningTextIds;
+    for (std::size_t index = 0; index < kSetupRecoveryTitles.size(); ++index) {
+        const auto id = kSetupRecoveryTitles[index];
+        EXPECT_EQ(prd::ui::text::text_id_at(kSetupRecoveryTitleIndex + index), id);
+        EXPECT_NE(std::find(provisioning_ids.begin(), provisioning_ids.end(), id),
+                  provisioning_ids.end());
+    }
+    EXPECT_EQ(kTextIdCount, kSetupRecoveryTitleIndex + kSetupRecoveryTitles.size())
         << "a catalogue entry was added; if it is a Preparing subtitle, "
            "API Research Report §16.4 has to have been superseded first";
     for (std::size_t index = 0; index < kSetupFailureTitles.size(); ++index) {

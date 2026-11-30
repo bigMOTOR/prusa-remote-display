@@ -39,7 +39,7 @@ using prd::ui::component::TelemetrySlot;
 
 namespace {
 
-constexpr std::array<TextId, kTextIdCount> kEveryId{
+constexpr std::array kEveryId{
     TextId::StatePrinting,
     TextId::TelemetryNozzle,
     TextId::TelemetryBed,
@@ -123,7 +123,10 @@ constexpr std::array<TextId, kTextIdCount> kEveryId{
     TextId::ReturningToPrinter,
     TextId::SetupReopenAction,
     TextId::DemoReturnWaiting,
+    TextId::SetupNetworkStartFailed,
+    TextId::SetupSessionExpired,
 };
+static_assert(kEveryId.size() == kTextIdCount);
 
 TEST(SetupFailureTextTests, KnownEvidenceSelectsAnActionAndMissingEvidenceKeepsTheExistingTitle) {
     using prd::app_model::PrinterValidationReason;
