@@ -181,8 +181,11 @@ Event Event::provisioning_phase(const Timestamp moment, const ProvisioningPhase 
     return event;
 }
 
-Event Event::setup_access_point_start_failed(const Timestamp moment) {
-    return make(EventType::SetupAccessPointStartFailed, moment);
+Event Event::setup_access_point_start_failed(const Timestamp moment, const bool deliberate_entry) {
+    Event event = make(EventType::SetupAccessPointStartFailed, moment);
+    event.provisioning = {};
+    event.provisioning.deliberate_entry = deliberate_entry;
+    return event;
 }
 
 Event Event::setup_session_expired(const Timestamp moment, const ProvisioningPhase fallback) {

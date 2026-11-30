@@ -4,11 +4,15 @@
 #include "setup_entry.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "app_model/presentation.hpp"
+#include "app_store/store.hpp"
+#include "support/state_builders.hpp"
 #include "surface.hpp"
 
 // The order a setup session comes into existence in — Milestone 3.11 finding F-B.
@@ -28,8 +32,14 @@
 namespace {
 
 using prd::app_core::setup_entry::begin;
+using prd::app_core::setup_entry::Origin;
 using prd::app_core::setup_entry::Outcome;
 using prd::app_core::setup_entry::Steps;
+using prd::app_model::Event;
+using prd::app_model::Presentation;
+using prd::app_model::project;
+using prd::app_model::ProvisioningPhase;
+using prd::app_model::SetupReopenReason;
 using prd::provisioning::permits_mutation;
 using prd::provisioning::setup_url_for;
 using prd::provisioning::Surface;
@@ -43,6 +53,9 @@ constexpr std::string_view kHostname = "display-0c01.local";
 // reachable set they publish into.
 struct Bench {
     std::vector<std::string> calls;
+    prd::app_store::Store store;
+    std::vector<Presentation> displayed;
+    Presentation during_start;
 
     // Whether the radio actually raised the access point.
     bool access_point_up{false};
@@ -63,9 +76,15 @@ struct Bench {
     std::string submitted_address;
 };
 
+void publish_editing(void* const context) {
+    auto& bench = *static_cast<Bench*>(context);
+    bench.calls.emplace_back("publish_editing");
+}
+
 bool start_access_point(void* const context) {
     auto& bench = *static_cast<Bench*>(context);
     bench.calls.emplace_back("start_access_point");
+    bench.during_start = project(bench.store.state());
 
     if (!bench.access_point_start_succeeds) {
         return false;
@@ -114,13 +133,39 @@ void discard_session(void* const context) {
     bench.session_discarded = true;
 }
 
-constexpr Steps kSteps{&start_access_point, &publish_addresses, &start_server, &submit_session,
-                       &discard_session};
+void open_privileged_window(void* const context) {
+    auto& bench = *static_cast<Bench*>(context);
+    bench.calls.emplace_back("open_privileged_window");
+}
+
+prd::app_model::Timestamp now() {
+    return std::chrono::seconds{1};
+}
+
+void dispatch(const Event& event, void* const context) {
+    auto& bench = *static_cast<Bench*>(context);
+    bench.calls.emplace_back("dispatch");
+    (void)bench.store.dispatch(event);
+}
+
+void observe_presentation(const prd::app_model::AppState& state, void* const context) {
+    auto& bench = *static_cast<Bench*>(context);
+    bench.displayed.push_back(project(state));
+}
+
+constexpr Steps kSteps{
+    &publish_editing, &start_access_point, &publish_addresses,      &start_server,
+    &submit_session,  &discard_session,    &open_privileged_window, &now,
+    &dispatch};
 
 // The re-entry shape: a provisioned device, joined, with the local server already up from boot.
 Bench reentry_bench() {
     Bench bench;
     bench.server_already_running = true;
+    auto state = prd::test::booted_device();
+    state = prd::test::with_connection(state, prd::app_model::ConnectionPhase::Connected, {});
+    state = prd::test::with_printer_state(state, prd::app_model::PrinterState::Ready, {}, 1);
+    bench.store = prd::app_store::Store{state};
     return bench;
 }
 
@@ -133,7 +178,7 @@ TEST(SetupEntryTests, TheAddressIsPublishedBeforeTheSessionIsSubmitted) {
     // given is derived from what publication wrote.
     Bench bench = reentry_bench();
 
-    EXPECT_EQ(begin(kSteps, &bench), Outcome::Started);
+    EXPECT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::Started);
 
     const auto published = std::find(bench.calls.begin(), bench.calls.end(), "publish_addresses");
     const auto submitted = std::find(bench.calls.begin(), bench.calls.end(), "submit_session");
@@ -143,12 +188,14 @@ TEST(SetupEntryTests, TheAddressIsPublishedBeforeTheSessionIsSubmitted) {
     EXPECT_LT(published, submitted) << "the panel was handed an address before one was published";
 }
 
-TEST(SetupEntryTests, TheFourStepsRunInTheOneOrderThatWorks) {
+TEST(SetupEntryTests, TheDeliberateStepsRunInTheOneOrderThatWorks) {
     Bench bench = reentry_bench();
 
-    EXPECT_EQ(begin(kSteps, &bench), Outcome::Started);
-    EXPECT_EQ(bench.calls, (std::vector<std::string>{"start_access_point", "publish_addresses",
-                                                     "start_server", "submit_session"}));
+    EXPECT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::Started);
+    EXPECT_EQ(bench.calls,
+              (std::vector<std::string>{"publish_editing", "start_access_point",
+                                        "publish_addresses", "start_server", "submit_session",
+                                        "open_privileged_window", "dispatch"}));
     EXPECT_FALSE(bench.session_discarded);
 }
 
@@ -156,7 +203,7 @@ TEST(SetupEntryTests, TheFourStepsRunInTheOneOrderThatWorks) {
 
 TEST(SetupEntryTests, TheSetupSurfaceContainsTheAccessPointAddress) {
     Bench bench = reentry_bench();
-    ASSERT_EQ(begin(kSteps, &bench), Outcome::Started);
+    ASSERT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::Started);
 
     EXPECT_EQ(bench.surfaces.access_point(), kAccessPoint);
     EXPECT_TRUE(bench.surfaces.allows_origin("http://192.168.4.1"));
@@ -164,7 +211,7 @@ TEST(SetupEntryTests, TheSetupSurfaceContainsTheAccessPointAddress) {
 
 TEST(SetupEntryTests, TheDerivedUrlIsTheSetupAddress) {
     Bench bench = reentry_bench();
-    ASSERT_EQ(begin(kSteps, &bench), Outcome::Started);
+    ASSERT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::Started);
 
     const std::string url = setup_url_for(bench.surfaces.access_point());
 
@@ -175,7 +222,7 @@ TEST(SetupEntryTests, TheDerivedUrlIsTheSetupAddress) {
 TEST(SetupEntryTests, TheSessionHandedToThePanelCarriesThatAddress) {
     // The visible half of F-B: this is the row that was missing on the physical panel.
     Bench bench = reentry_bench();
-    ASSERT_EQ(begin(kSteps, &bench), Outcome::Started);
+    ASSERT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::Started);
 
     EXPECT_TRUE(bench.session_submitted);
     EXPECT_FALSE(bench.submitted_address.empty()) << "this is exactly the absent Address row";
@@ -187,7 +234,7 @@ TEST(SetupEntryTests, TheSetupSurfaceIsMutationCapableAtThatPoint) {
     // point classifies as StationLan, so a submission from the setup page — the only caller the
     // privileged surface exists for — is refused. The panel row was the symptom; this was the bug.
     Bench bench = reentry_bench();
-    ASSERT_EQ(begin(kSteps, &bench), Outcome::Started);
+    ASSERT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::Started);
 
     EXPECT_EQ(bench.surfaces.classify(kAccessPoint), Surface::SetupAccessPoint);
     EXPECT_TRUE(permits_mutation(bench.surfaces.classify(kAccessPoint)));
@@ -205,9 +252,12 @@ TEST(SetupEntryTests, FirstTimeProvisioningReachesTheSameStateByTheSamePath) {
     Bench bench;
     bench.server_already_running = false;
 
-    EXPECT_EQ(begin(kSteps, &bench), Outcome::Started);
-    EXPECT_EQ(bench.calls, (std::vector<std::string>{"start_access_point", "publish_addresses",
-                                                     "start_server", "submit_session"}));
+    EXPECT_EQ(begin(kSteps, &bench, Origin::ColdBoot), Outcome::Started);
+    EXPECT_EQ(bench.calls,
+              (std::vector<std::string>{"publish_editing", "dispatch", "start_access_point",
+                                        "publish_addresses", "start_server", "submit_session",
+                                        "open_privileged_window", "dispatch"}));
+    EXPECT_EQ(bench.during_start.provisioning, ProvisioningPhase::SetupRequired);
     EXPECT_EQ(bench.submitted_address, "http://192.168.4.1");
 }
 
@@ -219,8 +269,9 @@ TEST(SetupEntryTests, AnAccessPointThatDidNotStartDiscardsTheSessionAndSubmitsNo
     Bench bench = reentry_bench();
     bench.access_point_start_succeeds = false;
 
-    EXPECT_EQ(begin(kSteps, &bench), Outcome::AccessPointUnavailable);
-    EXPECT_EQ(bench.calls, (std::vector<std::string>{"start_access_point", "discard_session"}));
+    EXPECT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::AccessPointUnavailable);
+    EXPECT_EQ(bench.calls, (std::vector<std::string>{"publish_editing", "start_access_point",
+                                                     "discard_session", "dispatch"}));
     EXPECT_TRUE(bench.session_discarded);
     EXPECT_FALSE(bench.session_submitted);
 }
@@ -236,9 +287,59 @@ TEST(SetupEntryTests, AFailedServerStillYieldsAJoinableNetworkWithNoAddress) {
     bench.server_already_running = false;
     bench.server_start_succeeds = false;
 
-    EXPECT_EQ(begin(kSteps, &bench), Outcome::StartedWithoutServer);
+    EXPECT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::StartedWithoutServer);
     EXPECT_TRUE(bench.session_submitted) << "the network is joinable, so the session is real";
-    EXPECT_EQ(bench.calls.back(), "submit_session");
+    EXPECT_EQ(bench.store.state().provisioning, ProvisioningPhase::SetupActive);
+}
+
+TEST(SetupEntryTests, DeliberateEntryFromReadyPublishesOnlyTheKnownResult) {
+    auto bench = reentry_bench();
+    ASSERT_TRUE(bench.store.add_observer(&observe_presentation, &bench));
+    const auto ready = project(bench.store.state());
+    ASSERT_EQ(ready.layer, prd::app_model::PresentationLayer::SubjectPresentation);
+    ASSERT_EQ(ready.subject, prd::app_model::SubjectState::Ready);
+    ASSERT_EQ(ready.provisioning, ProvisioningPhase::Inactive);
+
+    ASSERT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::Started);
+    EXPECT_EQ(bench.during_start, ready);
+    ASSERT_EQ(bench.displayed.size(), 1U);
+    EXPECT_EQ(bench.displayed.front().provisioning, ProvisioningPhase::SetupActive);
+    EXPECT_EQ(bench.displayed.front().setup_reopen_reason, SetupReopenReason::None);
+}
+
+TEST(SetupEntryTests, RepeatedDeliberateFailuresKeepTheCauseUntilASuccessfulRetry) {
+    auto bench = reentry_bench();
+    ASSERT_TRUE(bench.store.add_observer(&observe_presentation, &bench));
+    const auto ready = project(bench.store.state());
+    ASSERT_EQ(ready.layer, prd::app_model::PresentationLayer::SubjectPresentation);
+    ASSERT_EQ(ready.subject, prd::app_model::SubjectState::Ready);
+    ASSERT_EQ(ready.setup_reopen_reason, SetupReopenReason::None);
+
+    bench.access_point_start_succeeds = false;
+    ASSERT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::AccessPointUnavailable);
+    EXPECT_EQ(bench.during_start, ready);
+    ASSERT_EQ(bench.displayed.size(), 1U);
+    const auto failed = bench.displayed.front();
+    EXPECT_EQ(failed.layer, prd::app_model::PresentationLayer::RecoveryOrProvisioning);
+    EXPECT_EQ(failed.provisioning, ProvisioningPhase::SetupRequired);
+    EXPECT_EQ(failed.setup_reopen_reason, SetupReopenReason::AccessPointStartFailed);
+    EXPECT_TRUE(bench.session_discarded);
+    EXPECT_FALSE(bench.session_submitted);
+
+    bench.session_discarded = false;
+    ASSERT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::AccessPointUnavailable);
+    EXPECT_EQ(bench.during_start, failed);
+    EXPECT_EQ(bench.displayed.size(), 1U);
+    EXPECT_TRUE(bench.session_discarded);
+    EXPECT_FALSE(bench.session_submitted);
+
+    bench.access_point_start_succeeds = true;
+    ASSERT_EQ(begin(kSteps, &bench, Origin::Deliberate), Outcome::Started);
+    EXPECT_EQ(bench.during_start, failed);
+    ASSERT_EQ(bench.displayed.size(), 2U);
+    EXPECT_EQ(bench.displayed.back().provisioning, ProvisioningPhase::SetupActive);
+    EXPECT_EQ(bench.displayed.back().setup_reopen_reason, SetupReopenReason::None);
+    EXPECT_TRUE(bench.session_submitted);
 }
 
 // --- The derivation on its own ------------------------------------------------

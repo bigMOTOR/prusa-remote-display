@@ -64,7 +64,7 @@ TEST(ReentryTests, OpenedUnconfiguredSessionExpiresWithoutASubmissionAndOffersRe
 
     EXPECT_EQ(state.provisioning, ProvisioningPhase::SetupRequired);
     EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::SessionExpired);
-    // The start attempt announces SetupRequired before knowing whether the AP opens.
+    // A same-phase observation carries no new cause.
     state = reduce(state, Event::provisioning_phase(expired_at + 1ms, fallback.phase));
     EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::SessionExpired);
     state = reduce(state, Event::provisioning_phase(expired_at + 2ms, fallback.phase));

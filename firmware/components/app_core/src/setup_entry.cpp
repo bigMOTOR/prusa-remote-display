@@ -20,11 +20,21 @@ std::string_view log_label(const Outcome outcome) {
     return "access-point-unavailable";
 }
 
-Outcome begin(const Steps& steps, void* const context) {
+Outcome begin(const Steps& steps, void* const context, const Origin origin) {
+    steps.publish_editing(context);
+    if (origin == Origin::ColdBoot) {
+        steps.dispatch(app_model::Event::provisioning_phase(
+                           steps.now(), app_model::ProvisioningPhase::SetupRequired),
+                       context);
+    }
+
     // 1. The access point, because everything after it needs an address that exists.
     if (!steps.start_access_point(context)) {
         // Nothing minted for this session may outlive it — the password most of all.
         steps.discard_session(context);
+        steps.dispatch(app_model::Event::setup_access_point_start_failed(
+                           steps.now(), origin == Origin::Deliberate),
+                       context);
         return Outcome::AccessPointUnavailable;
     }
 
@@ -41,6 +51,10 @@ Outcome begin(const Steps& steps, void* const context) {
 
     // 4. The panel last, so what it is handed is derived from a set that is already current.
     steps.submit_session(context);
+    steps.open_privileged_window(context);
+    steps.dispatch(app_model::Event::provisioning_phase(steps.now(),
+                                                        app_model::ProvisioningPhase::SetupActive),
+                   context);
 
     return serving ? Outcome::Started : Outcome::StartedWithoutServer;
 }

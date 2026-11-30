@@ -1036,7 +1036,7 @@ void first_boot_tick(const std::uint32_t now_ms) {
     dispatch(app_model::Event::ota_observed(platform::monotonic_time(), observation));
 }
 
-void start_setup_ap(std::uint32_t now_ms);
+void start_setup_ap(std::uint32_t now_ms, setup_entry::Origin origin);
 void start_input();
 [[nodiscard]] provisioning::SubmissionHandoff
 note_submission(const provisioning::Submitted& submitted, void* context);
@@ -1832,7 +1832,7 @@ void start_connectivity(ConfigurationLoad& loaded) {
     switch (loaded.decision) {
     case ProvisioningDecision::StartSetup:
         // The boot path owns no tick, so this is where its one observation is taken.
-        start_setup_ap(monotonic_ms());
+        start_setup_ap(monotonic_ms(), setup_entry::Origin::ColdBoot);
         break;
 
     case ProvisioningDecision::DeferredToRecovery:
@@ -1866,12 +1866,13 @@ void start_connectivity(ConfigurationLoad& loaded) {
 // ruling D1 nothing prints it, so THIS CHECKPOINT CANNOT BE USED TO PROVISION A DEVICE:
 // the access point is up and its password is unknowable until the panel shows it. That is
 // the accepted shape of an infrastructure checkpoint, not an oversight.
-// The five operations setup_entry::begin() drives, bound to the real adapters.
+// setup_entry::begin() binds the order of the real adapters to the panel's setup state.
 //
 // ⛔ THEY ARE PASSED, NOT CALLED IN ORDER HERE, AND THAT IS THE POINT. Milestone 3.11 T4's F-B was
 // this function performing them in the wrong order, with no local check that could catch it. The
 // order now lives in setup_entry.cpp, where it is host-tested; what is left here is the binding.
 bool step_start_access_point(void* /*context*/) {
+    g_setup_session = network::setup_ap::new_session();
     if (network::setup_ap::start(g_setup_session)) {
         return true;
     }
@@ -1935,57 +1936,32 @@ void step_discard_session(void* /*context*/) {
     ui::clear_setup_session();
 }
 
+void step_publish_setup_editing(void* /*context*/) {
+    // The persistent LAN server can receive a request before a new AP comes up. Reset its
+    // snapshot before the attempt so it cannot admit a printer step from the previous session.
+    provisioning::publish(provisioning::SetupState::Editing, {});
+}
+
+void step_open_privileged_window(void* const context) {
+    // Use the caller's observation, also used by the expiry check later in the same tick.
+    g_privileged.begin(*static_cast<const std::uint32_t*>(context));
+}
+
+void step_dispatch_setup(const app_model::Event& event, void* /*context*/) {
+    dispatch(event);
+}
+
 constexpr setup_entry::Steps kSetupSteps{
-    &step_start_access_point, &step_publish_addresses, &step_start_server,
-    &step_submit_session,     &step_discard_session,
+    &step_publish_setup_editing,  &step_start_access_point,  &step_publish_addresses,
+    &step_start_server,           &step_submit_session,      &step_discard_session,
+    &step_open_privileged_window, &platform::monotonic_time, &step_dispatch_setup,
 };
 
-void start_setup_ap(const std::uint32_t now_ms) {
-    // ⛔ THE SERVER'S SNAPSHOT IS SEEDED FIRST, BEFORE ANYTHING BELOW CAN BE REACHED — F-2, found on
-    // the board on 2026-08-26. Nothing on this path used to publish a setup state at all, so a fresh
-    // session inherited the PREVIOUS one's terminal snapshot. After a validated Wi-Fi stage that
-    // meant WifiValidated: a browser joining the new setup network was shown step 2, and
-    // admits_printer_stage() accepted a printer POST on the strength of the same stale value — while
-    // stop_setup_ap() had already cleared g_wifi_validated, so provisioning_tick() refused it as
-    // "no validated wi-fi stage". A step nobody could finish, and no route back to step 1.
-    //
-    // ⬅️ THE CREDENTIAL WAS NEVER THE PROBLEM, AND THIS IS NOT A WIPE. stop_setup_ap() is the
-    // authoritative terminal wipe — g_wifi_validated = false and wipe_submission(g_submission) —
-    // and it stays the only one. What was missing was telling the server that the flow had gone back
-    // to the beginning. This is that one statement and nothing more.
-    //
-    // ⛔ FIRST, NOT LAST, AND THAT IS THE WHOLE PLACEMENT ARGUMENT. R6 keeps the local server alive
-    // across sessions, so a request can arrive before this function has started an access point:
-    // publishing after setup_entry::begin() would leave a window in which the LAN surface still
-    // answered with the old session's state. Seeded here, the snapshot is correct from the first
-    // instant of the new session whether the server is being started or has been running all along.
-    provisioning::publish(provisioning::SetupState::Editing, {});
-
-    dispatch(app_model::Event::provisioning_phase(platform::monotonic_time(),
-                                                  app_model::ProvisioningPhase::SetupRequired));
-
-    g_setup_session = network::setup_ap::new_session();
-
-    const setup_entry::Outcome outcome = setup_entry::begin(kSetupSteps, nullptr);
-
+void start_setup_ap(std::uint32_t now_ms, const setup_entry::Origin origin) {
+    const auto outcome = setup_entry::begin(kSetupSteps, &now_ms, origin);
     if (outcome == setup_entry::Outcome::AccessPointUnavailable) {
-        // begin() already cleared the unpublished session. This is not SetupFailed:
-        // there is no setup page to retry from. Offer the physical setup action instead.
-        dispatch(app_model::Event::setup_access_point_start_failed(platform::monotonic_time()));
         return;
     }
-
-    // ⬅️ THE PRIVILEGED WINDOW OPENS HERE, and it is bounded from this moment — owner rulings 2
-    // and C. Every entry, first boot or deliberate re-entry, gets its own window; nothing carries
-    // over from a previous one, exactly as nothing carries over from a previous session password.
-    //
-    // ⬅️ THE CALLER'S OBSERVATION, NOT A FRESH ONE. See monotonic_ms(): the expiry check that
-    // runs later in the same tick subtracts this from the tick's own reading, so the two must be
-    // the same observation or the interval is meaningless.
-    g_privileged.begin(now_ms);
-
-    dispatch(app_model::Event::provisioning_phase(platform::monotonic_time(),
-                                                  app_model::ProvisioningPhase::SetupActive));
 
     // A deliberate recovery entry only leaves recovery once there is a usable AP.
     if (g_store.state().recovery_mode) {
@@ -3853,7 +3829,7 @@ void local_interface_tick() {
         // ⛔ THE TICK'S OWN now_ms, WHICH IS THE WHOLE POINT. The expiry check a few lines below
         // subtracts the session's activity moment from this same value, so a session begun here
         // reads as zero milliseconds idle rather than as an underflowed 49 days.
-        start_setup_ap(now_ms);
+        start_setup_ap(now_ms, setup_entry::Origin::Deliberate);
     }
 
     // The privileged window's bounds — owner rulings 1 and C of this checkpoint.

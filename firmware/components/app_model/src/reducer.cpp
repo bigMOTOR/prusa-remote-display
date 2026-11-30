@@ -1062,8 +1062,7 @@ bool apply(AppState& state, const Event& event, const Timestamp now) {
         return true;
 
     case EventType::ProvisioningPhaseObserved:
-        // SetupRequired also announces an attempt before its outcome is known. Keep
-        // the last cause until the attempt succeeds or resolves to another phase.
+        // Preserve an existing cause until setup opens or leaves SetupRequired.
         if (event.provisioning.phase != ProvisioningPhase::SetupRequired) {
             state.setup_reopen_reason = SetupReopenReason::None;
         } else if (event.provisioning.session_expired &&
@@ -1078,15 +1077,20 @@ bool apply(AppState& state, const Event& event, const Timestamp now) {
                                   : PrinterValidationFailure{};
         return true;
 
-    case EventType::SetupAccessPointStartFailed:
-        // No session exists. The same physical action as after expiry can try again,
-        // but this cannot replace a device recovery or an exclusive operation.
-        if (state.provisioning != ProvisioningPhase::SetupRequired ||
-            state.device_operation != DeviceOperation::None) {
+    case EventType::SetupAccessPointStartFailed: {
+        // Boot and reopen already carry SetupRequired. A deliberate attempt from monitoring
+        // must publish both the phase and its known cause in one store revision.
+        const bool attempted = state.provisioning == ProvisioningPhase::SetupRequired ||
+                               (event.provisioning.deliberate_entry &&
+                                state.provisioning == ProvisioningPhase::Inactive);
+        if (!attempted || state.device_operation != DeviceOperation::None) {
             return false;
         }
+        state.provisioning = ProvisioningPhase::SetupRequired;
+        state.setup_failure = {};
         state.setup_reopen_reason = SetupReopenReason::AccessPointStartFailed;
         return true;
+    }
 
     case EventType::DemoMonitoringResumed:
         if (state.provisioning != ProvisioningPhase::SetupActive ||

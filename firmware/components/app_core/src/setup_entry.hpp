@@ -6,10 +6,12 @@
 #include <cstdint>
 #include <string_view>
 
+#include "app_model/events.hpp"
+
 // The order in which a setup session comes into existence — Milestone 3.11.
 //
-// INTERNAL HEADER of the app_core component. Pure — no ESP-IDF, no driver, no store, no clock —
-// so the sequence below is host-tested against the same code the firmware runs.
+// INTERNAL HEADER of the app_core component. Injected operations let the host exercise the
+// firmware's driver order and presentation publication without ESP-IDF.
 //
 // ⛔ WHY THE ORDER IS A UNIT AND NOT A RUN OF STATEMENTS. Four operations have to happen in one
 // order and there is no local check that catches getting it wrong:
@@ -37,13 +39,18 @@
 
 namespace prd::app_core::setup_entry {
 
+enum class Origin : std::uint8_t { ColdBoot, Deliberate };
+
 // The operations the composition root must supply. None of them is a decision — each is a driver,
 // a surface or a presentation call — and none may be reordered by its implementation.
 //
 // Function pointers with an explicit context rather than std::function: no allocation, and the
 // same shape the network component's own injected steps already use.
 struct Steps {
-    // Raises the access point for the freshly minted session. False if it did not come up.
+    // Starts the portal at step one before the access point or persistent LAN server can answer.
+    void (*publish_editing)(void* context);
+
+    // Mints a session and raises its access point. False if it did not come up.
     bool (*start_access_point)(void* context);
 
     // Publishes every address the device now answers on, so the reachable set includes the
@@ -60,6 +67,10 @@ struct Steps {
     // Discards the session. Reached only when the access point failed, so nothing that was
     // minted for it outlives it.
     void (*discard_session)(void* context);
+
+    void (*open_privileged_window)(void* context);
+    app_model::Timestamp (*now)();
+    void (*dispatch)(const app_model::Event& event, void* context);
 };
 
 enum class Outcome : std::uint8_t {
@@ -77,7 +88,8 @@ enum class Outcome : std::uint8_t {
 
 [[nodiscard]] std::string_view log_label(Outcome outcome);
 
-// Performs the four steps in the one order that works.
-[[nodiscard]] Outcome begin(const Steps& steps, void* context);
+// Seeds the portal before any driver work and publishes the result after the session handoff.
+// Cold boot may announce setup while lifecycle presentation still owns the panel.
+[[nodiscard]] Outcome begin(const Steps& steps, void* context, Origin origin);
 
 } // namespace prd::app_core::setup_entry
