@@ -363,3 +363,58 @@ TEST(ConfigRecordTests, NoLoadOrSavePathEverErasesAnything) {
 }
 
 } // namespace
+
+TEST(ConfigRecordTests, DisplayPreferencesKeepTheOldRecordAndHaveIndependentDefaults) {
+    using prd::app_model::Backlight;
+    using prd::app_model::DisplayMode;
+    FakeKeyValue store;
+    const ConfigV1 old = configured();
+    ASSERT_EQ(prd::config::save(store, old), SaveOutcome::Committed);
+    ASSERT_EQ(prd::config::load_display_preferences(store).mode, DisplayMode::Timer);
+    ASSERT_EQ(prd::config::load_display_preferences(store).backlight, Backlight::Standard);
+    ASSERT_TRUE(
+        prd::config::save_display_preferences(store, {DisplayMode::PrinterStatus, Backlight::Low}));
+
+    EXPECT_EQ(prd::config::load_display_preferences(store).mode, DisplayMode::PrinterStatus);
+    EXPECT_EQ(prd::config::load_display_preferences(store).backlight, Backlight::Low);
+    EXPECT_EQ(prd::config::load(store).value, old);
+    EXPECT_EQ(prd::config::load(store).generation, 1U);
+
+    store.fail_write(Namespace::Config, "display_prefs");
+    EXPECT_FALSE(
+        prd::config::save_display_preferences(store, {DisplayMode::Timer, Backlight::High}));
+    EXPECT_EQ(prd::config::load_display_preferences(store).mode, DisplayMode::PrinterStatus);
+    EXPECT_EQ(prd::config::load_display_preferences(store).backlight, Backlight::Low);
+
+    EXPECT_EQ(prd::config::discard(store), prd::config::ClearOutcome::Cleared);
+    EXPECT_EQ(prd::config::load_display_preferences(store).mode, DisplayMode::Timer);
+    EXPECT_EQ(prd::config::load_display_preferences(store).backlight, Backlight::Standard);
+}
+
+TEST(ConfigRecordTests, UnknownDisplayPreferenceVersionUsesBothDefaults) {
+    FakeKeyValue store;
+    ASSERT_EQ(store.write_u32(Namespace::Config, "display_prefs", 0x00020201U),
+              prd::storage::Result::Ok);
+    const auto value = prd::config::load_display_preferences(store);
+    EXPECT_EQ(value.mode, prd::app_model::DisplayMode::Timer);
+    EXPECT_EQ(value.backlight, prd::app_model::Backlight::Standard);
+    EXPECT_TRUE(store.has(Namespace::Config, "display_prefs"));
+}
+
+TEST(ConfigRecordTests, OutOfRangeDisplayModeUsesBothDefaults) {
+    FakeKeyValue store;
+    ASSERT_EQ(store.write_u32(Namespace::Config, "display_prefs", 0x00010202U),
+              prd::storage::Result::Ok);
+    const auto value = prd::config::load_display_preferences(store);
+    EXPECT_EQ(value.mode, prd::app_model::DisplayMode::Timer);
+    EXPECT_EQ(value.backlight, prd::app_model::Backlight::Standard);
+}
+
+TEST(ConfigRecordTests, OutOfRangeDisplayBacklightUsesBothDefaults) {
+    FakeKeyValue store;
+    ASSERT_EQ(store.write_u32(Namespace::Config, "display_prefs", 0x00010301U),
+              prd::storage::Result::Ok);
+    const auto value = prd::config::load_display_preferences(store);
+    EXPECT_EQ(value.mode, prd::app_model::DisplayMode::Timer);
+    EXPECT_EQ(value.backlight, prd::app_model::Backlight::Standard);
+}

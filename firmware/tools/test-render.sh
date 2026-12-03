@@ -11,12 +11,15 @@ LV="$FW/build/dependencies/lvgl__lvgl"
 python3 "$FW/tools/prepare-lvgl.py"
 SAN=(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -g -O1)
 INC=(-I"$H" -I"$H/stubs" -I"$LV" -I"$LV/src")
-for component in ui app_model app_store app_core prusalink validation fake_source diagnostics platform network button json_reader; do
+for component in ui app_model app_store app_core prusalink validation fake_source diagnostics platform network button json_reader config storage ota provisioning secrets; do
  INC+=(-I"$FW/components/$component/include" -I"$FW/components/$component/src")
 done
 PRD_CPP=(
  "$FW"/components/app_model/src/{board_identity,build_info,hardware_check,observation,values,state_layers,printer_data,device_data,app_state,events,reducer,presentation,display_policy}.cpp
  "$FW"/components/app_store/src/store.cpp
+ "$FW"/components/app_core/src/{exclusive_operation,reentry}.cpp
+ "$FW"/components/config/src/{config,schema}.cpp
+ "$FW"/components/storage/src/{checksum,key_value,namespaces}.cpp
  "$FW"/components/network/src/lan_policy.cpp
  "$FW"/components/json_reader/src/reader.cpp
  "$FW"/components/prusalink/src/{decode,normalize,outcome,request,worker_lifecycle}.cpp
@@ -66,6 +69,13 @@ for MODE in 1 2; do
  mkdir -p "$OUT/controller-remaining-frames" "$OUT/controller-recovery-frames"
  ASAN_OPTIONS=detect_leaks=0 "$OUT/controller-tests" "$OUT/controller-remaining-frames" --remaining > "$OUT/controller-remaining.log" 2>&1
  ASAN_OPTIONS=detect_leaks=0 "$OUT/controller-tests" "$OUT/controller-recovery-frames" --recovery > "$OUT/controller-recovery.log" 2>&1
+ mkdir -p "$OUT/controller-user-demo-frames"
+ ASAN_OPTIONS=detect_leaks=0 "$OUT/controller-tests" "$OUT/controller-user-demo-frames" --user-demo > "$OUT/controller-user-demo.log" 2>&1
+ # The opt-in path still uses the real reducer and controller. The larger stock
+ # byte comparison is an independent replay; CI retains only the targeted transition samples.
+ "$CXX" "${SAN[@]}" "${DEFS[@]}" "${INC[@]}" -std=gnu++17 "$H/printer_status.cpp" "$OUT"/*.o -o "$OUT/printer-status"
+ mkdir -p "$OUT/printer-status-frames"
+ ASAN_OPTIONS=detect_leaks=0 "$OUT/printer-status" "$OUT/printer-status-frames" transitions > "$OUT/printer-status.log" 2>&1
  mkdir -p "$OUT/access-frames"
  "$CXX" "${SAN[@]}" "${DEFS[@]}" "${INC[@]}" -std=gnu++17 "$H/access_scene.cpp" "$OUT"/*.o -o "$OUT/access-tests"
  ASAN_OPTIONS=detect_leaks=0 "$OUT/access-tests" "$OUT/access-frames" > "$OUT/access.log" 2>&1

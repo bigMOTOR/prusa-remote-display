@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <string_view>
 
 // The architectural state layers of UI Architecture Decision 001, one enum per
@@ -36,6 +37,14 @@ enum class ProvisioningPhase {
 };
 
 [[nodiscard]] std::string_view log_label(ProvisioningPhase phase);
+
+// Why SetupRequired offers the physical reopen action. A missing configuration
+// before any AP outcome is not itself a reason.
+enum class SetupReopenReason : std::uint8_t {
+    None,
+    AccessPointStartFailed,
+    SessionExpired,
+};
 
 // UIAD 001 §6. The stable semantic state of the represented subject.
 //

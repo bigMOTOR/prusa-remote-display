@@ -61,6 +61,12 @@ std::string_view log_label(const EventType type) {
     case EventType::ProvisioningPhaseObserved:
         return "provisioning-phase-observed";
 
+    case EventType::SetupAccessPointStartFailed:
+        return "setup-access-point-start-failed";
+
+    case EventType::DemoMonitoringResumed:
+        return "demo-monitoring-resumed";
+
     case EventType::NetworkObserved:
         return "network-observed";
 
@@ -111,6 +117,9 @@ std::string_view log_label(const EventType type) {
 
     case EventType::DisplayBrightnessObserved:
         return "display-brightness-observed";
+
+    case EventType::DisplayPreferencesObserved:
+        return "display-preferences-observed";
 
     case EventType::ButtonGestureObserved:
         return "button-gesture-observed";
@@ -165,10 +174,28 @@ Event Event::configuration_observed(const Timestamp moment,
     return event;
 }
 
-Event Event::provisioning_phase(const Timestamp moment, const ProvisioningPhase phase) {
+Event Event::provisioning_phase(const Timestamp moment, const ProvisioningPhase phase,
+                                const PrinterValidationFailure failure) {
     Event event = make(EventType::ProvisioningPhaseObserved, moment);
-    event.provisioning.phase = phase;
+    event.provisioning = {phase, failure};
     return event;
+}
+
+Event Event::setup_access_point_start_failed(const Timestamp moment, const bool deliberate_entry) {
+    Event event = make(EventType::SetupAccessPointStartFailed, moment);
+    event.provisioning = {};
+    event.provisioning.deliberate_entry = deliberate_entry;
+    return event;
+}
+
+Event Event::setup_session_expired(const Timestamp moment, const ProvisioningPhase fallback) {
+    auto event = provisioning_phase(moment, fallback);
+    event.provisioning.session_expired = true;
+    return event;
+}
+
+Event Event::demo_monitoring_resumed(const Timestamp moment) {
+    return make(EventType::DemoMonitoringResumed, moment);
 }
 
 // --- Network lifecycle -----------------------------------------------------
@@ -277,6 +304,12 @@ Event Event::display_brightness(const Timestamp moment, const std::uint8_t brigh
 }
 
 // --- Physical input --------------------------------------------------------
+
+Event Event::display_preferences(const Timestamp moment, const DisplayPreferences preferences) {
+    Event event = make(EventType::DisplayPreferencesObserved, moment);
+    event.preferences = {preferences.mode, preferences.backlight};
+    return event;
+}
 
 Event Event::button_gesture(const Timestamp moment, const ButtonGesture gesture) {
     Event event = make(EventType::ButtonGestureObserved, moment);

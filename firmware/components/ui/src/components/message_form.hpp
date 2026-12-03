@@ -61,11 +61,11 @@ class MessageForm {
     // below the title box it actually laid out, and the warning symbol in `tone`. `subject` names
     // the caller in the overflow diagnostic, so a report still says which text outgrew its budget.
     void set_statement(text::TextId title, text::TextId explanation, text::MessageTone tone,
-                       std::string_view subject);
+                       std::string_view subject, bool immediate_title = false);
 
     // The acquisition composition: §9's 28 px title, the printer outline, no explanation. The
     // text is passed rather than looked up because the accepted dot loop rewrites it in place.
-    void set_acquisition(std::string_view title);
+    void set_acquisition(std::string_view title, bool returning_from_demo = false);
 
     // Replaces the title text without disturbing its role — the dot loop's one permitted write.
     void set_title_text(std::string_view title);
@@ -86,6 +86,9 @@ class MessageForm {
     // Paints the whole body at `level` (0...255) — UI Design Decision 004 §4's "the composition
     // recedes as one body". Idempotent: a repeated level with an unchanged symbol draws nothing.
     void paint(std::int32_t level);
+
+    // The setup reopen cue uses the same statement and settles to its normal action row.
+    void offset_explanation(std::int32_t offset_y);
 
     void show(bool visible);
 
@@ -122,7 +125,9 @@ class MessageForm {
     double mix_{0};
     double painted_mix_{-1};
     std::int32_t level_{-1};
+    std::int32_t explanation_y_{0};
     bool statement_{false};
+    bool immediate_title_{false};
 };
 
 } // namespace prd::ui::component

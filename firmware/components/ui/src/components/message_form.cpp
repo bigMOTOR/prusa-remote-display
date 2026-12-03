@@ -8,6 +8,7 @@
 
 #include "diagnostics/log.hpp"
 #include "diagnostics/tags.hpp"
+#include "fonts/fonts.hpp"
 #include "fonts/motion_fonts.hpp"
 
 namespace prd::ui::component {
@@ -212,12 +213,17 @@ bool MessageForm::build(lv_obj_t* const parent) {
 }
 
 void MessageForm::set_statement(const text::TextId title, const text::TextId explanation,
-                                const text::MessageTone tone, const std::string_view subject) {
+                                const text::MessageTone tone, const std::string_view subject,
+                                const bool immediate_title) {
     if (title_ == nullptr) {
         return;
     }
 
     statement_ = true;
+    if (immediate_title_ != immediate_title) {
+        immediate_title_ = immediate_title;
+        level_ = -1;
+    }
 
     // ⛔ THE FACE IS SET BEFORE THE TEXT AND THE WIDTH IS ALREADY FIXED, so the label wraps against
     // the measure it will actually be drawn at. Setting the text first and the face after measures
@@ -239,15 +245,14 @@ void MessageForm::set_statement(const text::TextId title, const text::TextId exp
     lv_obj_update_layout(explanation_);
 
     const std::int32_t title_height = lv_obj_get_height(title_);
-    const std::int32_t explanation_y =
-        theme::kMessageTitleY + title_height + theme::kMessageExplanationGap;
-    lv_obj_set_y(explanation_, explanation_y);
+    explanation_y_ = theme::kMessageTitleY + title_height + theme::kMessageExplanationGap;
+    lv_obj_set_y(explanation_, explanation_y_);
 
     // The same discipline the provisioning rows follow: measure the consequence rather than
     // predict it, against the bounds this composition actually has. The ceiling is §7's content
     // area — "all content shall remain inside canvas.inset" — and not the 240 px panel, so a
     // statement that would touch the display edge is reported even though it would still draw.
-    const std::int32_t bottom = explanation_y + lv_obj_get_height(explanation_);
+    const std::int32_t bottom = explanation_y_ + lv_obj_get_height(explanation_);
     if (bottom > theme::kCanvasContent.bottom()) {
         diagnostics::log(diagnostics::LogLevel::Warning, kTag,
                          std::string{subject} + " is taller than the content area (" +
@@ -257,21 +262,35 @@ void MessageForm::set_statement(const text::TextId title, const text::TextId exp
     }
 }
 
-void MessageForm::set_acquisition(const std::string_view title) {
+void MessageForm::set_acquisition(const std::string_view title, const bool returning_from_demo) {
     if (title_ == nullptr) {
         return;
     }
 
     statement_ = false;
+    if (immediate_title_ != returning_from_demo) {
+        immediate_title_ = returning_from_demo;
+        level_ = -1;
+    }
 
     // §9: "Returning to Connecting restores its 28 px title and 16 px secondary identity
     // treatment." Restored through the role rather than by naming a face, so the acquisition
     // endpoint cannot drift from the token table.
     theme::apply_text_style(title_, theme::TextRole::OutcomeTitle, theme::Colour::Primary);
+    if (returning_from_demo) {
+        lv_obj_set_style_text_font(title_, fonts::returning_title(), LV_PART_MAIN);
+    }
     set_label(title_, title);
 
-    set_label(explanation_, "");
-    show_object(explanation_, false);
+    if (returning_from_demo) {
+        set_label(explanation_, text::lookup(text::TextId::DemoReturnWaiting));
+        lv_obj_update_layout(title_);
+        lv_obj_set_y(explanation_, theme::kMessageTitleY + lv_obj_get_height(title_) +
+                                       theme::kMessageExplanationGap);
+    } else {
+        set_label(explanation_, "");
+    }
+    show_object(explanation_, returning_from_demo);
 
     lv_obj_set_style_line_color(outline_[0], theme::colour(theme::Colour::Accent), LV_PART_MAIN);
 }
@@ -366,7 +385,9 @@ void MessageForm::paint(const std::int32_t level) {
     painted_mix_ = mix_;
 
     for (auto* const label : {identity_, title_, explanation_}) {
-        theme::apply_text_level(label, theme::Opacity::Full, level);
+        const auto text_level =
+            label == title_ && immediate_title_ ? theme::opacity(theme::Opacity::Full) : level;
+        theme::apply_text_level(label, theme::Opacity::Full, text_level);
     }
 
     // The mark belongs to the warning endpoint alone, and the three secondary strokes to the
@@ -378,6 +399,13 @@ void MessageForm::paint(const std::int32_t level) {
     lv_obj_set_style_line_opa(outline_[0], scaled(level, 1.0), LV_PART_MAIN);
     for (std::size_t i = 1; i < outline_.size(); ++i) {
         lv_obj_set_style_line_opa(outline_[i], scaled(level, 1.0 - mix_), LV_PART_MAIN);
+    }
+}
+
+void MessageForm::offset_explanation(const std::int32_t offset_y) {
+    const auto y = explanation_y_ + offset_y;
+    if (lv_obj_get_style_y(explanation_, LV_PART_MAIN) != y) {
+        lv_obj_set_y(explanation_, y);
     }
 }
 

@@ -26,6 +26,11 @@ class AccessScene {
     void apply(const app_model::Presentation& presentation);
     [[nodiscard]] bool step(bool panel_visible, std::uint32_t now);
 
+    // Only the post-demo loss acknowledgement reuses this idle form. The controller still
+    // owns its clock, retirement and precedence, and ordinary loss never calls this path.
+    void paint_demo_unavailable(std::int32_t level);
+    void hide_demo_unavailable();
+
   private:
     void paint(std::int32_t level);
     bool step_dots(bool panel_visible, std::uint32_t now);
@@ -43,6 +48,8 @@ class AccessScene {
     double icon_target_{0};
     bool icon_running_{false};
     app_model::AccessCondition condition_{app_model::AccessCondition::None};
+    bool returning_from_demo_{false};
+    bool demo_unavailable_{false};
     bool visible_{false};
     bool applied_{false};
     bool running_{false};

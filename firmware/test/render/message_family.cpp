@@ -25,9 +25,11 @@
 // Run with an output directory to capture frames; run with --controls to execute the negative
 // controls, which deliberately feed each detector a violation and require it to fire.
 
+#include "app_store/store.hpp"
 #include "controller.hpp"
 #include "fonts/fonts.hpp"
 #include "fonts/motion_fonts.hpp"
+#include "reentry.hpp"
 #include "scene_selection.hpp"
 #include "text/scene_text.hpp"
 #include "text/text.hpp"
@@ -42,6 +44,7 @@
 #include <filesystem>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace prd::diagnostics {
@@ -66,6 +69,15 @@ unsigned setup_phase_qr_flushes = 0;
 constexpr int kSetupQrSide = (33 + 2 * 4) * 4;
 constexpr int kSetupQrLeft = theme::kCanvasContent.right() - kSetupQrSide;
 constexpr int kSetupQrTop = theme::kCanvasContent.y;
+constexpr int kFailureQrTop = 66;
+constexpr unsigned kRecoveryQrEntryMs = 180;
+constexpr int kRecoveryTitleBottom = theme::kCanvasContent.y + theme::kLineTitle;
+constexpr int kRecoveryActionBottom = kRecoveryTitleBottom + theme::kSpace1 / 2 + theme::kLineBody;
+// The native corpus peaks at 5 px per millisecond for each measure. Keep the
+// existing edge tolerance and allow three pixels for strong-ink support changes.
+constexpr int kMaxTitleEdgeStep = 6;
+constexpr int kMaxTitleInkStep = 8;
+int setup_phase_qr_top = kSetupQrTop;
 
 void require(bool ok, const char* why) {
     if (!ok) {
@@ -77,7 +89,7 @@ void require(bool ok, const char* why) {
 void flush(lv_display_t* d, const lv_area_t* a, std::uint8_t* data) {
     ++flushes;
     if (watch_setup_phase_qr && a->x1 < kSetupQrLeft + kSetupQrSide && a->x2 >= kSetupQrLeft &&
-        a->y1 < kSetupQrTop + kSetupQrSide && a->y2 >= kSetupQrTop) {
+        a->y1 < setup_phase_qr_top + kSetupQrSide && a->y2 >= setup_phase_qr_top) {
         ++setup_phase_qr_flushes;
     }
     const auto* input = reinterpret_cast<const std::uint16_t*>(data);
@@ -99,13 +111,17 @@ void flush(lv_display_t* d, const lv_area_t* a, std::uint8_t* data) {
 using Frame = std::array<std::uint16_t, w * h>;
 
 // The §7 content area: "All content shall remain inside canvas.inset."
-[[nodiscard]] bool ink_outside_inset(const Frame& frame) {
+[[nodiscard]] bool ink_outside_inset(const Frame& frame, const bool recovery_qr_visible = false) {
     const auto background = frame[0];
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             const bool inside = x >= theme::kCanvasContent.x && x < theme::kCanvasContent.right() &&
                                 y >= theme::kCanvasContent.y && y < theme::kCanvasContent.bottom();
-            if (!inside && frame[y * w + x] != background) {
+            // The owner-approved QR has two extra quiet-zone rows below the general inset.
+            const bool extra_quiet_zone =
+                recovery_qr_visible && x >= kSetupQrLeft && x < kSetupQrLeft + kSetupQrSide &&
+                y >= theme::kCanvasContent.bottom() && y < kFailureQrTop + kSetupQrSide;
+            if (!inside && !extra_quiet_zone && frame[y * w + x] != background) {
                 return true;
             }
         }
@@ -197,6 +213,91 @@ struct Box {
     return static_cast<std::uint16_t>((r << 11) | (g << 5) | b);
 }
 
+[[nodiscard]] int green565(const std::uint16_t value) {
+    return (value >> 5) & 0x3F;
+}
+
+// Compare the location of strong ink to the other frame's more permissive support.
+// This allows adjacent antialiasing levels to change without treating them as displaced ink.
+// The distance is Chebyshev (pixels on the farther axis), with both directions checked.
+[[nodiscard]] int title_ink_step(const Frame& before, const Frame& after, const lv_area_t& from,
+                                 const lv_area_t& to) {
+    const int left = std::min(from.x1, to.x1);
+    const int right = std::max(from.x2, to.x2);
+    const int top = std::min(from.y1, to.y1);
+    const int bottom = std::max(from.y2, to.y2);
+    const int stride = right - left + 3;
+    const int rows = bottom - top + 3;
+    constexpr int unreachable = w + h;
+    const int paper = green565(after.front());
+    const int solid = green565(rgb565(theme::kColorPrimary));
+    const int support = paper + (solid - paper) * 15 / 100;
+    const int core = paper + (solid - paper) * 55 / 100;
+    std::vector<int> distance(rows * stride, unreachable);
+    const auto directed = [&](const Frame& source, const Frame& target) {
+        // The padded border remains unreachable. Two passes give the distance to
+        // the nearest support pixel across each row, column and diagonal.
+        for (int row = 1; row < rows - 1; ++row) {
+            for (int column = 1; column < stride - 1; ++column) {
+                const int i = row * stride + column;
+                if (green565(target[(top + row - 1) * w + left + column - 1]) >= support) {
+                    distance[i] = 0;
+                } else {
+                    distance[i] =
+                        std::min(unreachable,
+                                 1 + std::min({distance[i - 1], distance[i - stride - 1],
+                                               distance[i - stride], distance[i - stride + 1]}));
+                }
+            }
+        }
+        int worst = -1;
+        for (int row = rows - 2; row > 0; --row) {
+            for (int column = stride - 2; column > 0; --column) {
+                const int i = row * stride + column;
+                distance[i] = std::min(
+                    distance[i], 1 + std::min({distance[i + 1], distance[i + stride - 1],
+                                               distance[i + stride], distance[i + stride + 1]}));
+                if (green565(source[(top + row - 1) * w + left + column - 1]) >= core) {
+                    worst = std::max(worst, distance[i]);
+                }
+            }
+        }
+        require(worst >= 0, "the native title has high-contrast ink on every frame");
+        return worst;
+    };
+    const int forward = directed(before, after);
+    return std::max(forward, directed(after, before));
+}
+
+void jump_title_second_line(Frame& frame, const lv_area_t& ink) {
+    // Use the actual compact «Printer response incomplete» title. Move its second
+    // line to the right while the first line anchors the horizontal extremes.
+    constexpr int shift = 34;
+    const auto background = frame.front();
+    const int second_line = ink.y1 + lv_area_get_height(&ink) / 2;
+    require(lv_area_get_width(&ink) > shift, "interior jump has room to move inside the ink box");
+    for (int y = second_line; y <= ink.y2; ++y) {
+        auto row = frame.begin() + y * w;
+        const auto end = row + ink.x2 + 1;
+        require(
+            std::all_of(end - shift, end, [=](const auto pixel) { return pixel == background; }),
+            "interior jump moves native ink without losing pixels");
+        std::move_backward(row + ink.x1, end - shift, end);
+        std::fill_n(row + ink.x1, shift, background);
+    }
+    const auto reaches_column = [&](const int x) {
+        for (int y = ink.y1; y <= ink.y2; ++y) {
+            if (frame[y * w + x] != background) {
+                return true;
+            }
+        }
+        return false;
+    };
+    require(ink_top(frame) == ink.y1 && ink_bottom(frame) == ink.y2 && reaches_column(ink.x1) &&
+                reaches_column(ink.x2),
+            "interior jump preserves all four native ink edges");
+}
+
 // --- The object tree -------------------------------------------------------
 
 struct Drawn {
@@ -278,6 +379,21 @@ void collect(lv_obj_t* const o, Drawn& out) {
     for (unsigned i = 0; i < lv_obj_get_child_count(o); ++i) {
         collect(lv_obj_get_child(o, i), out);
     }
+}
+
+lv_obj_t* visible_label(lv_obj_t* const object, const std::string_view text) {
+    if (lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN)) {
+        return nullptr;
+    }
+    if (lv_obj_check_type(object, &lv_label_class) && lv_label_get_text(object) == text) {
+        return object;
+    }
+    for (std::uint32_t index = 0; index < lv_obj_get_child_count(object); ++index) {
+        if (auto* child = visible_label(lv_obj_get_child(object, index), text)) {
+            return child;
+        }
+    }
+    return nullptr;
 }
 
 char* find_label_text(lv_obj_t* const o, const char* const expected) {
@@ -406,10 +522,22 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--controls") == 0) {
         return controls();
     }
-    require(argc == 2, "output directory, or --controls");
+    require(argc == 2, "output directory, --controls, or --title-interior-jump");
 
     namespace controller = prd::ui::controller;
     const std::filesystem::path out{argv[1]};
+    const bool interior_jump_control = std::strcmp(argv[1], "--title-interior-jump") == 0;
+    const auto save_frame = [&](const std::string& name, const char* open_failure,
+                                const char* write_failure) {
+        if (!interior_jump_control) {
+            const auto path = out / (name + ".rgb565");
+            auto* const file = std::fopen(path.c_str(), "wb");
+            require(file, open_failure);
+            require(std::fwrite(pixels.data(), 2, pixels.size(), file) == pixels.size(),
+                    write_failure);
+            std::fclose(file);
+        }
+    };
 
     lv_init();
     lv_log_register_print_cb([](lv_log_level_t, const char* msg) {
@@ -424,11 +552,13 @@ int main(int argc, char** argv) {
     require(controller::build(d), "whole controller builds in the unchanged pool");
     controller::note_panel_visible(true);
 
+    bool recovery_qr_visible = false;
     auto tick = [&](unsigned ms) {
         lv_tick_inc(ms);
         const auto moving = controller::step_acknowledgement();
         lv_refr_now(d);
-        require(!ink_outside_inset(pixels), "every tick keeps all ink inside canvas.inset");
+        require(!ink_outside_inset(pixels, recovery_qr_visible),
+                "every tick keeps ink inside canvas.inset or the approved QR quiet zone");
         return moving;
     };
 
@@ -460,13 +590,8 @@ int main(int argc, char** argv) {
         const auto first = pixels;
         for (unsigned t = 16; t <= 1120; t += 16) {
             tick(16);
-            const auto path =
-                out / (std::string{current.name} + "-" + std::to_string(t) + ".rgb565");
-            auto* file = std::fopen(path.c_str(), "wb");
-            require(file, "frame file");
-            require(std::fwrite(pixels.data(), 2, pixels.size(), file) == pixels.size(),
-                    "frame write");
-            std::fclose(file);
+            save_frame(std::string{current.name} + "-" + std::to_string(t), "frame file",
+                       "frame write");
         }
         require(first != pixels, "the entry actually advanced rather than appearing at once");
 
@@ -906,8 +1031,9 @@ int main(int argc, char** argv) {
     setup.provisioning = ProvisioningPhase::SetupActive;
     constexpr const char* session_password = "Wq7mK2xP9tLr";
     prd::ui::SetupSession session;
-    session.ssid.assign("PRD-SETUP-A1B2");
+    session.ssid.assign("PRD-Setup-A1B2");
     session.password.assign(session_password);
+    session.url.assign("http://192.168.4.1");
     // Keep this first-arrival assertion ahead of statement coverage: the old-code control for
     // the Required gate must fail on the privacy property itself, not on a later re-entry edge.
     Presentation early_required = setup;
@@ -930,8 +1056,9 @@ int main(int argc, char** argv) {
     {
         Drawn drawn;
         collect(lv_screen_active(), drawn);
-        require(drawn.labels.count("PRD-SETUP-A1B2") == 1, "the session network is drawn");
+        require(drawn.labels.count("PRD-Setup-A1B2") == 1, "the session network is drawn");
         require(drawn.labels.count("Wq7mK2xP9tLr") == 1, "the session password is drawn");
+        require(drawn.labels.count("http://192.168.4.1") == 1, "the manual setup URL is drawn");
     }
     const auto light = rgb565(theme::kColorPrimary);
     const auto code_field = count_colour(pixels, light);
@@ -951,7 +1078,7 @@ int main(int argc, char** argv) {
         collect(lv_screen_active(), drawn);
         require(drawn.labels.count("Wi-Fi unavailable") == 1, "the statement owns the canvas");
         require(drawn.labels.count("Wq7mK2xP9tLr") == 0, "no credential survives on the panel");
-        require(drawn.labels.count("PRD-SETUP-A1B2") == 0, "and no session row either");
+        require(drawn.labels.count("PRD-Setup-A1B2") == 0, "and no session row either");
     }
     require(count_colour(pixels, light) < code_field / 4,
             "the encoded code is cleared, not merely covered");
@@ -1107,7 +1234,7 @@ int main(int argc, char** argv) {
         collect(lv_screen_active(), drawn);
         require(drawn.labels.count(session_password) == 1,
                 "a session that arrived while the scene was hidden is drawn on re-entry");
-        require(drawn.labels.count("PRD-SETUP-A1B2") == 1, "with its network row");
+        require(drawn.labels.count("PRD-Setup-A1B2") == 1, "with its network row");
         require(drawn.labels.count("Update failed") == 0, "and no statement residue");
         require(drawn.labels.count("Restart the display.") == 0, "not even its instruction");
     }
@@ -1118,23 +1245,82 @@ int main(int argc, char** argv) {
     // checking a submitted network, but the changed, truthful title must visibly resolve on the
     // same bounded clock as every other screen transition. The pre-repair selector still chose
     // Provisioning, so scene-entry tests alone could not detect its static title replacement.
-    auto same_code = [&](const Frame& frame) {
-        for (int y = kSetupQrTop; y < kSetupQrTop + kSetupQrSide; ++y) {
+    auto same_code = [&](const Frame& frame, const int target_y = kSetupQrTop) {
+        for (int row = 0; row < kSetupQrSide; ++row) {
             for (int x = kSetupQrLeft; x < kSetupQrLeft + kSetupQrSide; ++x) {
-                if (frame[y * w + x] != settled_setup[y * w + x]) {
+                if (frame[(target_y + row) * w + x] != settled_setup[(kSetupQrTop + row) * w + x]) {
                     return false;
                 }
             }
         }
         return true;
     };
+    const auto has_qr_edge = [&] {
+        // A whole quiet-zone edge cannot be mistaken for white glyphs in the
+        // shared recovery title. Include an attenuated QR, not just its full white.
+        constexpr auto right = kSetupQrLeft + kSetupQrSide - 1;
+        int run = 0;
+        auto previous = pixels[0];
+        for (int y = 0; y < h; ++y) {
+            const auto pixel = pixels[y * w + right];
+            run = (pixel != pixels[0] && pixel == previous) ? run + 1 : 1;
+            if (pixel != pixels[0] && run >= kSetupQrSide) {
+                return true;
+            }
+            previous = pixel;
+        }
+        return false;
+    };
+    const auto recovery_qr_top = [&](const Frame& source) {
+        // The right edge stays clear of the text even when copy has the QR's light colour.
+        constexpr auto right = kSetupQrLeft + kSetupQrSide - 1;
+        const auto quiet = source[kSetupQrTop * w + right];
+        int first = -1;
+        int count = 0;
+        for (int y = 0; y < h; ++y) {
+            if (pixels[y * w + right] == quiet) {
+                if (first < 0) {
+                    first = y;
+                }
+                ++count;
+            }
+        }
+        require(first >= kSetupQrTop && first <= kFailureQrTop && count == kSetupQrSide,
+                "one intact QR quiet-zone edge occupies a single in-bounds block");
+        for (int row = 0; row < kSetupQrSide; ++row) {
+            const auto expected = source.begin() + (kSetupQrTop + row) * w + kSetupQrLeft;
+            const auto actual = pixels.begin() + (first + row) * w + kSetupQrLeft;
+            require(std::equal(expected, expected + kSetupQrSide, actual),
+                    "each recovery QR pixel including its quiet zone matches validation");
+        }
+        return first;
+    };
     auto save_setup_phase = [&](const char* name) {
-        const auto path = out / (std::string{"setup-phase-"} + name + ".rgb565");
-        FILE* const file = std::fopen(path.c_str(), "wb");
-        require(file != nullptr, "setup phase frame opens");
-        require(std::fwrite(pixels.data(), 2, pixels.size(), file) == pixels.size(),
-                "setup phase frame writes");
-        std::fclose(file);
+        save_frame(std::string{"setup-phase-"} + name, "setup phase frame opens",
+                   "setup phase frame writes");
+    };
+
+    const auto* const state_title = prd::ui::fonts::for_role(theme::TextRole::StateTitle);
+    const auto check_validation_clearance = [&](const char* sample) {
+        auto* const title = visible_label(lv_screen_active(), "Checking that network");
+        auto* const network = visible_label(lv_screen_active(), "Network");
+        require(title && network, "ordinary validation shows both the title and Network");
+        lv_area_t title_box{};
+        lv_area_t network_box{};
+        lv_obj_get_coords(title, &title_box);
+        lv_obj_get_coords(network, &network_box);
+        std::printf("validating %s: title %d,%d-%d,%d; Network top %d; %d clear rows; opacity %u\n",
+                    sample, title_box.x1, title_box.y1, title_box.x2, title_box.y2, network_box.y1,
+                    network_box.y1 - title_box.y2 - 1,
+                    static_cast<unsigned>(lv_obj_get_style_text_opa(title, LV_PART_MAIN)));
+        require(lv_obj_get_style_text_font(title, LV_PART_MAIN) == state_title &&
+                    lv_obj_get_style_text_opa(title, LV_PART_MAIN) >=
+                        theme::kSetupFailureEntryLevel,
+                "checking uses the same readable StateTitle in both setup layouts");
+        require(title_box.x1 == theme::kCanvasContent.x &&
+                    title_box.y1 == theme::kCanvasContent.y && title_box.x2 < kSetupQrLeft &&
+                    title_box.y2 + theme::kSpace1 < network_box.y1,
+                "checking uses the same clear title box beside the QR through retries");
     };
 
     Presentation validating = setup;
@@ -1155,6 +1341,7 @@ int main(int argc, char** argv) {
     }
     require(same_code(pixels), "the QR does not move or dim when validation begins");
     const auto validating_first = pixels;
+    check_validation_clearance("regular +0ms");
     save_setup_phase("first");
     tick(304);
     require(pixels != validating_first, "the internal phase title resolves visibly");
@@ -1162,6 +1349,7 @@ int main(int argc, char** argv) {
     require(setup_phase_qr_flushes == 0,
             "the QR block has no flushed area during the phase transition");
     const auto validating_held = pixels;
+    check_validation_clearance("regular +304ms");
     save_setup_phase("middle");
     controller::note_panel_visible(false);
     const auto held_flushes = flushes;
@@ -1171,36 +1359,570 @@ int main(int argc, char** argv) {
     controller::note_panel_visible(true);
     require(tick(16), "the phase title still has motion owed after wake");
     require(pixels == validating_held, "wake resumes without jumping to a later frame");
-    tick(200);
-    require(pixels != validating_held, "the title continues from its held frame");
+    // The high-contrast entry uses fewer RGB565 levels. Sample through the
+    // ramp rather than assuming every particular interval crosses a pixel level.
+    bool resumed_validation = false;
+    for (unsigned elapsed = 0; elapsed < 400 && !resumed_validation; elapsed += 16) {
+        require(tick(16), "the validation title is still in its motion window");
+        resumed_validation = pixels != validating_held;
+    }
+    require(resumed_validation, "the title continues from its held frame");
     tick(1120);
     require(!tick(16), "the phase motion settles once without idle work");
     require(same_code(pixels), "the QR is unchanged at the new endpoint");
     require(setup_phase_qr_flushes == 0,
             "the QR block has no flushed area during the phase transition");
+    check_validation_clearance("regular settled");
     save_setup_phase("settled");
     watch_setup_phase_qr = false;
 
     Presentation failed = setup;
     failed.provisioning = ProvisioningPhase::SetupFailed;
+    recovery_qr_visible = true;
     controller::apply(failed);
     require(tick(0), "validation failure is another internal phase transition");
+    auto* setup_screen = lv_screen_active();
+    require(recovery_qr_top(settled_setup) == kSetupQrTop,
+            "first failure QR starts at the unchanged validation coordinate");
+    require(!visible_label(setup_screen, "Checking that network") &&
+                visible_label(setup_screen, "That did not work"),
+            "the truthful reason replaces Checking in the first failed frame");
+    save_setup_phase("first-failure-start");
+    const auto first_failure = pixels;
+    int previous_qr_top = kSetupQrTop;
+    for (unsigned elapsed = 16; elapsed < 1100; elapsed += 16) {
+        require(tick(16), "first failure copy remains in motion");
+        const auto qr_top = recovery_qr_top(settled_setup);
+        require(qr_top >= previous_qr_top && qr_top - previous_qr_top < kFailureQrTop - kSetupQrTop,
+                "first failure moves the intact QR down without snapping or reversing");
+        require(visible_label(setup_screen, "That did not work"),
+                "the current reason stays visible for the entire QR travel");
+        if (elapsed > kRecoveryQrEntryMs) {
+            require(qr_top == kFailureQrTop, "the QR remains at the accepted recovery endpoint");
+        }
+        previous_qr_top = qr_top;
+        if (elapsed == 48) {
+            const auto moving_frame = pixels;
+            const auto before_hold = flushes;
+            controller::note_panel_visible(false);
+            tick(5000);
+            require(pixels == moving_frame && flushes == before_hold,
+                    "Off holds a QR in flight without flushing");
+            controller::note_panel_visible(true);
+            require(tick(0) && pixels == moving_frame, "wake resumes the same QR position");
+        }
+        if (elapsed == 320) {
+            require(pixels != first_failure, "failure copy has a painted opacity ramp");
+            const auto paused_frame = pixels;
+            save_setup_phase("first-failure-middle");
+            controller::note_panel_visible(false);
+            tick(5000);
+            require(pixels == paused_frame, "off holds the whole recovery frame");
+            controller::note_panel_visible(true);
+            require(tick(16) && pixels == paused_frame, "wake resumes the same recovery frame");
+        }
+    }
+    tick(12);
+    require(!tick(16), "the failure phase settles");
+    require(same_code(pixels, kFailureQrTop), "settled failure keeps the same QR pixels");
+    save_setup_phase("first-failure-settled");
+
+    // Replacements and retry keep the QR in the exact place shown in the accepted preview.
+    watch_setup_phase_qr = true;
+    setup_phase_qr_top = kFailureQrTop;
+    setup_phase_qr_flushes = 0;
+
+    failed.setup_failure = {prd::app_model::PrinterValidationStage::VersionProbe,
+                            prd::app_model::PrinterValidationReason::Unreachable, 0};
+    controller::apply(failed);
+    require(tick(0), "the actionable printer failure immediately replaces the generic failure");
     {
         Drawn drawn;
         collect(lv_screen_active(), drawn);
-        require(drawn.labels.count("That did not work") == 1,
-                "the failure title replaces validation immediately");
+        require(drawn.labels.count("Printer unreachable") == 1, "the reason is immediate");
+        require(drawn.labels.count("Check printer power and address.") == 1,
+                "the action is immediate");
+        require(drawn.labels.count("That did not work") == 0, "old reason retired");
     }
-    require(same_code(pixels), "the retryable failure retains the same QR and session");
+    const auto unreachable_first = pixels;
+    save_setup_phase("unreachable-first");
+    tick(320);
+    require(pixels != unreachable_first, "failure copy has visible entry motion");
+
+    failed.setup_failure = {prd::app_model::PrinterValidationStage::VersionProbe,
+                            prd::app_model::PrinterValidationReason::Unauthorized, 403};
+    controller::apply(failed);
+    require(tick(0), "another failure can replace a moving message");
+    {
+        Drawn drawn;
+        collect(lv_screen_active(), drawn);
+        require(drawn.labels.count("Printer access denied") == 1,
+                "the replacement reason is immediate");
+        require(drawn.labels.count("Check the PrusaLink API key.") == 1,
+                "the replacement action is immediate");
+        require(drawn.labels.count("Printer unreachable") == 0, "previous failure reason retired");
+        require(drawn.labels.count("Check printer power and address.") == 0,
+                "previous failure action retired");
+    }
+    tick(1100);
+    save_setup_phase("denied-settled");
+    require(same_code(pixels, kFailureQrTop), "replacement leaves the complete QR byte-identical");
+
+    controller::apply(validating);
+    require(tick(0), "retry shows validation with motion");
+    {
+        Drawn drawn;
+        collect(lv_screen_active(), drawn);
+        require(drawn.labels.count("Checking that network") == 1, "retry says what is happening");
+        require(drawn.labels.count("Printer access denied") == 0,
+                "retry retires reason immediately");
+        require(drawn.labels.count("Check the PrusaLink API key.") == 0,
+                "retry retires advice immediately");
+    }
+    save_setup_phase("retry-first");
+    check_validation_clearance("retry +0ms");
+    tick(304);
+    check_validation_clearance("retry +304ms");
+    save_setup_phase("retry-middle");
     tick(1120);
-    require(!tick(16), "the failure phase settles");
+    require(!tick(16), "the retry validation title settles without idle work");
+    check_validation_clearance("retry settled");
+    save_setup_phase("retry-settled");
+    require(same_code(pixels, kFailureQrTop), "retry leaves the complete QR byte-identical");
 
     controller::apply(setup);
     require(tick(0), "retry returns to the active setup phase with motion");
     tick(1120);
     require(!tick(16), "the retry title settles");
-    require(pixels == settled_setup, "retry returns to the exact frozen setup endpoint");
-    std::puts("PASS internal setup phase motion without QR or credential disruption");
+    require(same_code(pixels, kFailureQrTop), "QR remains anchored on the active retry screen");
+    require(setup_phase_qr_flushes == 0, "no QR flush during message replacement or retry");
+
+    failed.setup_failure = {prd::app_model::PrinterValidationStage::Status,
+                            prd::app_model::PrinterValidationReason::TransportFailed, 200};
+    controller::apply(failed);
+    require(tick(0), "failed printer recheck changes the reason immediately with motion");
+    {
+        Drawn drawn;
+        collect(lv_screen_active(), drawn);
+        require(drawn.labels.count("Printer response incomplete") == 1,
+                "accurate body failure reason");
+        require(drawn.labels.count("Retry on the setup page.") == 1,
+                "accurate body failure advice");
+    }
+    tick(1100);
+    save_setup_phase("incomplete-settled");
+    require(same_code(pixels, kFailureQrTop), "QR stays anchored on the next failure");
+    require(setup_phase_qr_flushes == 0, "no refreshed QR tiles during failed printer recheck");
+    watch_setup_phase_qr = false;
+    setup_phase_qr_top = kSetupQrTop;
+    std::puts("PASS internal setup phase motion, truthful replacement, and stable retry QR");
+
+    // The real privileged idle decision dispatches after the session mailbox is cleared.
+    // Holding the display button is the way back in. A short press carries no such intent.
+    using namespace std::chrono_literals;
+    namespace reentry = prd::app_core::reentry;
+    using prd::app_model::SetupReopenReason;
+    constexpr auto expired_copy = "Setup session expired";
+    constexpr auto ap_failed_copy = "Setup Wi-Fi did not start";
+    constexpr auto reopen_copy = "Hold the display button for 2 seconds, then release.";
+    prd::app_store::Store setup_store;
+    prd::app_model::ConfigurationObservation missing;
+    missing.status = prd::app_model::ConfigurationStatus::Missing;
+    (void)setup_store.dispatch(prd::app_model::Event::configuration_observed(0ms, missing));
+    (void)setup_store.dispatch(
+        prd::app_model::Event::boot_phase(1ms, prd::app_model::BootPhase::Ready));
+    const auto first_boot = prd::app_model::project(setup_store.state());
+    require(first_boot.setup_reopen_reason == SetupReopenReason::None,
+            "ordinary first boot carries no reopen cue");
+    (void)setup_store.dispatch(
+        prd::app_model::Event::provisioning_phase(10ms, ProvisioningPhase::SetupActive));
+    (void)setup_store.dispatch(prd::app_model::Event::provisioning_phase(
+        20ms, ProvisioningPhase::ValidatingConfiguration));
+    reentry::PrivilegedSession idle;
+    idle.begin(10);
+    idle.set_transaction_running(true, 20);
+    require(!idle.expired(reentry::kIdleLifetimeMs + 20),
+            "running validation cannot expire the setup session");
+    (void)setup_store.dispatch(prd::app_model::Event::provisioning_phase(
+        40ms, ProvisioningPhase::SetupFailed, failed.setup_failure));
+    idle.set_transaction_running(false, 40);
+    constexpr auto expiry_ms = reentry::kIdleLifetimeMs + 40;
+    (void)setup_store.dispatch(
+        prd::app_model::Event::button_gesture(50ms, prd::app_model::ButtonGesture::ShortPress));
+    require(setup_store.state().provisioning == ProvisioningPhase::SetupFailed &&
+                !idle.expired(expiry_ms - 1) && idle.expired(expiry_ms),
+            "after failure a short tap leaves setup open until the real idle boundary");
+    const auto after_idle =
+        reentry::after_expiry(false, prd::app_core::ProvisioningDecision::StartSetup);
+    controller::clear_setup_session();
+    idle.end();
+    (void)setup_store.dispatch(prd::app_model::Event::setup_session_expired(
+        std::chrono::milliseconds{expiry_ms}, after_idle.phase));
+    const auto back = prd::app_model::project(setup_store.state());
+    controller::apply(back);
+    recovery_qr_visible = false;
+    require(tick(0), "expired setup cue uses visible entry motion");
+    const auto back_first = pixels;
+    auto check_reopen = [&](const char* cause) {
+        auto* const title = visible_label(setup_screen, cause);
+        auto* const action = visible_label(setup_screen, reopen_copy);
+        Drawn drawn;
+        collect(setup_screen, drawn);
+        require(title && action && visible_label(setup_screen, "!") &&
+                    lv_obj_get_style_text_opa(title, LV_PART_MAIN) == LV_OPA_COVER &&
+                    lv_obj_get_style_text_opa(action, LV_PART_MAIN) >=
+                        theme::kSetupFailureEntryLevel &&
+                    !visible_label(setup_screen, "Setup required") &&
+                    !visible_label(setup_screen,
+                                   cause == expired_copy ? ap_failed_copy : expired_copy) &&
+                    drawn.labels.count(session_password) == 0 &&
+                    drawn.labels.count("PRD-Setup-A1B2") == 0 &&
+                    drawn.labels.count("http://192.168.4.1") == 0 && !has_qr_edge(),
+                "the exact cause and action are visible immediately without private session data");
+        lv_area_t title_box{};
+        lv_area_t action_box{};
+        lv_obj_get_coords(title, &title_box);
+        lv_obj_get_coords(action, &action_box);
+        require(title_box.y2 < action_box.y1 && action_box.y2 < theme::kCanvasContent.bottom(),
+                "reopen title and complete action fit in distinct rows");
+        return action_box.y1;
+    };
+    const auto expiry_action_start = check_reopen(expired_copy);
+    save_setup_phase("expired-first");
+    tick(352);
+    const auto expiry_action_mid = check_reopen(expired_copy);
+    require(expiry_action_mid < expiry_action_start, "the action moves toward the fixed cause");
+    require(pixels != back_first, "the reopen title and action progress visibly");
+    const auto back_middle = pixels;
+    save_setup_phase("expired-middle");
+    tick(800);
+    require(check_reopen(expired_copy) < expiry_action_mid, "the action settles below the cause");
+    require(pixels != back_middle && !tick(16), "the reopen cue settles without idle work");
+    save_setup_phase("expired-settled");
+
+    (void)setup_store.dispatch(prd::app_model::Event::provisioning_phase(
+        std::chrono::milliseconds{expiry_ms + 1}, ProvisioningPhase::SetupRequired));
+    require(prd::app_model::project(setup_store.state()).setup_reopen_reason ==
+                SetupReopenReason::SessionExpired,
+            "the cue remains available until a reopen attempt succeeds");
+    (void)setup_store.dispatch(prd::app_model::Event::provisioning_phase(
+        std::chrono::milliseconds{expiry_ms + 2}, ProvisioningPhase::SetupActive));
+    require(prd::app_model::project(setup_store.state()).setup_reopen_reason ==
+                SetupReopenReason::None,
+            "a newly open session retires the cue");
+    const auto configured_idle =
+        reentry::after_expiry(true, prd::app_core::ProvisioningDecision::NotRequired);
+    (void)setup_store.dispatch(prd::app_model::Event::setup_session_expired(
+        std::chrono::milliseconds{expiry_ms + 3}, configured_idle.phase));
+    require(setup_store.state().provisioning == ProvisioningPhase::Inactive &&
+                prd::app_model::project(setup_store.state()).setup_reopen_reason ==
+                    SetupReopenReason::None,
+            "a configured session expiry falls through to ordinary monitoring");
+    controller::apply(first_boot);
+    tick(0);
+    tick(1120);
+    require(!visible_label(setup_screen, reopen_copy),
+            "first-boot negative control keeps the original title-only screen");
+    save_setup_phase("expired-first-boot-control");
+
+    prd::app_store::Store failed_ap;
+    (void)failed_ap.dispatch(prd::app_model::Event::configuration_observed(0ms, missing));
+    (void)failed_ap.dispatch(prd::app_model::Event::setup_access_point_start_failed(1ms));
+    (void)failed_ap.dispatch(
+        prd::app_model::Event::boot_phase(2ms, prd::app_model::BootPhase::Ready));
+    controller::apply(prd::app_model::project(failed_ap.state()));
+    require(tick(0), "boot AP start failure animates the physical retry cue");
+    const auto ap_action_start = check_reopen(ap_failed_copy);
+    require(!same_code(pixels), "failed AP never publishes a QR at the regular position");
+    std::vector<std::uint16_t> failed_ap_previous(pixels.begin(), pixels.end());
+    save_setup_phase("ap-start-failed-first");
+    tick(352);
+    const auto ap_action_mid = check_reopen(ap_failed_copy);
+    require(ap_action_mid < ap_action_start, "the AP retry action visibly approaches its cause");
+    require(!std::equal(pixels.begin(), pixels.end(), failed_ap_previous.begin()),
+            "AP retry cue advances visibly");
+    std::copy(pixels.begin(), pixels.end(), failed_ap_previous.begin());
+    save_setup_phase("ap-start-failed-middle");
+    tick(800);
+    require(check_reopen(ap_failed_copy) < ap_action_mid, "the AP retry action settles");
+    require(!std::equal(pixels.begin(), pixels.end(), failed_ap_previous.begin()) && !tick(16),
+            "AP retry cue settles without idle work");
+    save_setup_phase("ap-start-failed-settled");
+
+    const std::vector<std::uint16_t> ap_settled_pixels(pixels.begin(), pixels.end());
+    const auto matches_ap_settled = [&] {
+        return std::equal(pixels.begin(), pixels.end(), ap_settled_pixels.begin());
+    };
+    const auto ap_settled = prd::app_model::project(failed_ap.state());
+    const auto repaint_ap = [&] { controller::apply(prd::app_model::project(failed_ap.state())); };
+    (void)failed_ap.dispatch(
+        prd::app_model::Event::provisioning_phase(3ms, ProvisioningPhase::SetupRequired));
+    (void)failed_ap.dispatch(
+        prd::app_model::Event::button_gesture(4ms, prd::app_model::ButtonGesture::LongPress));
+    repaint_ap();
+    require(!tick(16) && matches_ap_settled(),
+            "requesting setup alone must not replay an actual failure");
+
+    for (const auto failure_at : {5ms, 6ms}) {
+        (void)failed_ap.dispatch(
+            prd::app_model::Event::setup_access_point_start_failed(failure_at, true));
+        repaint_ap();
+        require(tick(0) && check_reopen(ap_failed_copy) == ap_action_start && !matches_ap_settled(),
+                "each actual repeated AP failure replays the truthful cue exactly once");
+        if (failure_at == 5ms) {
+            save_setup_phase("ap-start-failed-repeat-first");
+        }
+        tick(352);
+        require(check_reopen(ap_failed_copy) == ap_action_mid,
+                "a repeated failure uses the same visible recovery motion");
+        const std::vector<std::uint16_t> repeated_middle(pixels.begin(), pixels.end());
+        repaint_ap();
+        tick(0);
+        require(std::equal(pixels.begin(), pixels.end(), repeated_middle.begin()),
+                "an unchanged presentation must not replay the cue");
+    }
+    save_setup_phase("ap-start-failed-repeat-middle");
+    tick(800);
+    require(!tick(16) && matches_ap_settled() &&
+                prd::app_model::project(failed_ap.state()) != ap_settled,
+            "the repeated cue settles to the same pixels and has no idle animation");
+    save_setup_phase("ap-start-failed-repeat-settled");
+
+    // A fresh store with no submission, failure, or validation history. Only opening
+    // the AP creates the idle deadline. Render both sides of the real timer boundary.
+    prd::app_store::Store untouched_setup;
+    (void)untouched_setup.dispatch(prd::app_model::Event::configuration_observed(0ms, missing));
+    (void)untouched_setup.dispatch(
+        prd::app_model::Event::boot_phase(1ms, prd::app_model::BootPhase::Ready));
+    controller::set_setup_session(session);
+    reentry::PrivilegedSession open_idle;
+    constexpr auto open_ms = 10U;
+    constexpr auto no_submit_expiry_ms = open_ms + reentry::kIdleLifetimeMs;
+    open_idle.begin(open_ms);
+    (void)untouched_setup.dispatch(
+        prd::app_model::Event::provisioning_phase(10ms, ProvisioningPhase::SetupActive));
+    controller::apply(prd::app_model::project(untouched_setup.state()));
+    tick(0);
+    tick(1120);
+    require(!open_idle.expired(no_submit_expiry_ms - 1) && same_code(pixels) &&
+                visible_label(setup_screen, "Join this network"),
+            "an untouched setup AP still offers its QR one millisecond before expiry");
+    save_setup_phase("idle-no-submission-before");
+
+    require(open_idle.expired(no_submit_expiry_ms), "an untouched AP expires at its idle deadline");
+    controller::clear_setup_session();
+    open_idle.end();
+    (void)untouched_setup.dispatch(prd::app_model::Event::setup_session_expired(
+        std::chrono::milliseconds{no_submit_expiry_ms}, after_idle.phase));
+    controller::apply(prd::app_model::project(untouched_setup.state()));
+    const auto measure_idle_cue = [&](const char* sample, const char* frame) {
+        check_reopen(expired_copy);
+        require(!same_code(pixels), "expiry also retires the QR at its regular position");
+        auto* const title = visible_label(setup_screen, expired_copy);
+        auto* const action = visible_label(setup_screen, reopen_copy);
+        lv_area_t title_box{};
+        lv_area_t action_box{};
+        lv_obj_get_coords(title, &title_box);
+        lv_obj_get_coords(action, &action_box);
+        std::printf("no-submission idle %s: title %d,%d-%d,%d, opacity %u; "
+                    "action %d,%d-%d,%d, opacity %u\n",
+                    sample, title_box.x1, title_box.y1, title_box.x2, title_box.y2,
+                    static_cast<unsigned>(lv_obj_get_style_text_opa(title, LV_PART_MAIN)),
+                    action_box.x1, action_box.y1, action_box.x2, action_box.y2,
+                    static_cast<unsigned>(lv_obj_get_style_text_opa(action, LV_PART_MAIN)));
+        save_setup_phase(frame);
+    };
+    require(tick(0), "real idle expiry without a submission animates the reopen cue");
+    measure_idle_cue("+0ms", "idle-no-submission-first");
+    std::vector<std::uint16_t> idle_previous(pixels.begin(), pixels.end());
+    tick(352);
+    measure_idle_cue("+352ms", "idle-no-submission-middle");
+    require(!std::equal(pixels.begin(), pixels.end(), idle_previous.begin()),
+            "the no-submission idle cue advances from its first frame");
+    std::copy(pixels.begin(), pixels.end(), idle_previous.begin());
+    tick(800);
+    require(!std::equal(pixels.begin(), pixels.end(), idle_previous.begin()) && !tick(16),
+            "the no-submission idle cue settles");
+    measure_idle_cue("settled", "idle-no-submission-settled");
+
+    // Receive a failure while the regular scene itself is still entering from a different scene.
+    blank();
+    controller::set_setup_session(session);
+    controller::apply(setup);
+    require(tick(0), "ordinary setup starts a new scene entry");
+    tick(256);
+    controller::apply(failed);
+    recovery_qr_visible = true;
+    require(tick(0), "failure interrupts the running setup scene entry");
+    require(recovery_qr_top(settled_setup) == kSetupQrTop &&
+                !visible_label(setup_screen, "Join this network") &&
+                visible_label(setup_screen, "Printer response incomplete"),
+            "the full QR and the truthful reason appear in the interrupted offer's first frame");
+    tick(60);
+    const auto interrupted_top = recovery_qr_top(settled_setup);
+    require(interrupted_top > kSetupQrTop && interrupted_top < kFailureQrTop,
+            "an interrupted offer keeps the same bounded path");
+    controller::apply(validating);
+    tick(0);
+    check_validation_clearance("retry interrupts in-flight failure");
+    require(recovery_qr_top(settled_setup) == interrupted_top &&
+                !visible_label(setup_screen, "Printer response incomplete") &&
+                !visible_label(setup_screen, "Retry on the setup page."),
+            "retry clears both stale failure lines without moving the QR");
+    tick(40);
+    const auto retry_top = recovery_qr_top(settled_setup);
+    require(retry_top > interrupted_top && retry_top < kFailureQrTop &&
+                visible_label(setup_screen, "Checking that network"),
+            "retry continues the existing QR motion with the current title");
+    controller::apply(failed);
+    tick(0);
+    require(recovery_qr_top(settled_setup) == retry_top &&
+                !visible_label(setup_screen, "Checking that network"),
+            "a second failure during the entry does not restart or reverse the QR");
+    tick(220);
+    require(visible_label(setup_screen, "Printer response incomplete") &&
+                visible_label(setup_screen, "Retry on the setup page.") &&
+                same_code(pixels, kFailureQrTop),
+            "the true copy and full QR settle at the accepted endpoint");
+    save_setup_phase("interrupted-failure-middle");
+    std::puts("PASS backing out retires recovery and a first failure can interrupt scene entry");
+
+    const auto start_in_flight = [&] {
+        blank();
+        controller::clear_setup_session();
+        controller::set_setup_session(session);
+        controller::apply(validating);
+        tick(0);
+        tick(1100);
+        tick(1100);
+        controller::apply(failed);
+        recovery_qr_visible = true;
+        tick(0);
+        tick(72);
+        const auto qr_top = recovery_qr_top(settled_setup);
+        require(qr_top > kSetupQrTop && qr_top < kFailureQrTop && has_qr_edge(),
+                "the privacy control begins during QR travel");
+    };
+    const auto retired = [&] {
+        require(!visible_label(setup_screen, session_password) &&
+                    !visible_label(setup_screen, "PRD-Setup-A1B2") &&
+                    !visible_label(setup_screen, "http://192.168.4.1") && !has_qr_edge(),
+                "the previous network, password and QR are gone in the first frame");
+    };
+    const auto failure_copy_hidden = [&] {
+        return !visible_label(setup_screen, "Printer response incomplete") &&
+               !visible_label(setup_screen, "Retry on the setup page.");
+    };
+    start_in_flight();
+    controller::apply(back);
+    recovery_qr_visible = false;
+    tick(0);
+    retired();
+    require(failure_copy_hidden(), "Back retires both failure lines on the first frame");
+
+    const auto ota_fault = fault(DeviceFaultReason::OtaValidationFailure);
+    controller::apply(ota_fault);
+    tick(0);
+    tick(1120);
+    const auto standalone_statement = pixels;
+    start_in_flight();
+    auto statement_over_failure = failed;
+    statement_over_failure.layer = ota_fault.layer;
+    statement_over_failure.device_fault = ota_fault.device_fault;
+    controller::apply(statement_over_failure);
+    recovery_qr_visible = false;
+    tick(0);
+    retired();
+    require(failure_copy_hidden(), "a device statement immediately retires both failure lines");
+    tick(1120);
+    require(pixels == standalone_statement,
+            "a statement over an in-flight failure has no residual setup ink");
+    controller::apply(failed);
+    recovery_qr_visible = true;
+    tick(0);
+    require(same_code(pixels, kFailureQrTop) &&
+                visible_label(setup_screen, "Printer response incomplete") &&
+                visible_label(setup_screen, "Retry on the setup page."),
+            "return from a statement draws the current failure and settled QR");
+
+    start_in_flight();
+    controller::clear_setup_session();
+    tick(0);
+    retired();
+    tick(1120);
+    retired();
+    const auto cleared_failure = pixels;
+    blank();
+    recovery_qr_visible = false;
+    controller::apply(failed);
+    tick(0);
+    retired();
+    tick(1120);
+    retired();
+    require(visible_label(setup_screen, "Printer response incomplete") && pixels == cleared_failure,
+            "failure without a retained session settles without stale title or credential ink");
+
+    start_in_flight();
+    auto new_session = session;
+    require(new_session.ssid.assign("PRD-Setup-BEEF") &&
+                new_session.password.assign("AM23456789BC"),
+            "replacement fixture fits the setup session");
+    controller::set_setup_session(new_session);
+    tick(0);
+    require(!visible_label(setup_screen, session_password) &&
+                !visible_label(setup_screen, "PRD-Setup-A1B2") &&
+                visible_label(setup_screen, "AM23456789BC") &&
+                pixels[kFailureQrTop * w + kSetupQrLeft] == light &&
+                !same_code(pixels, kFailureQrTop),
+            "replacement clears old credentials and draws its different QR at rest");
+    controller::clear_setup_session();
+    tick(0);
+    std::puts(
+        "PASS Back, statement, clear and replacement interrupt QR travel without old secrets");
+
+    auto require_no_setup_failure = [&] {
+        Drawn drawn;
+        collect(lv_screen_active(), drawn);
+        require(drawn.labels.count("Printer response incomplete") == 0 &&
+                    drawn.labels.count("Retry on the setup page.") == 0 &&
+                    drawn.labels.count(session_password) == 0,
+                "operational paint has no recovery copy or setup credential");
+    };
+    Presentation job = printing;
+    job.show_operational_form = true;
+    controller::clear_setup_session();
+    controller::apply(job);
+    recovery_qr_visible = false;
+    require(tick(0), "the operational destination animates when setup succeeds");
+    require_no_setup_failure();
+    tick(1120);
+    require(std::string{controller::report().scene} == "operational",
+            "printing selects the regular operational scene after setup");
+    require_no_setup_failure();
+
+    Presentation lost = job;
+    lost.confidence = Confidence::Unavailable;
+    lost.observation_lost = lost.observation_lost_eligible = true;
+    lost.observation_lost_acknowledgement = true;
+    lost.observation_lost_generation = 1;
+    lost.observation_lost_origin = prd::app_model::LossOriginForm::Printing;
+    controller::apply(lost);
+    tick(0);
+    tick(1600);
+    {
+        Drawn drawn;
+        collect(lv_screen_active(), drawn);
+        require(drawn.labels.count("Printer unavailable") == 1,
+                "operational loss draws its accepted acknowledgement");
+    }
+    require_no_setup_failure();
+    controller::apply(job);
+    tick(0);
+    tick(1120);
+    require(std::string{controller::report().scene} == "operational",
+            "operational recovery restores the regular printing scene");
+    require_no_setup_failure();
+    std::puts("PASS printing, observation loss and recovery keep setup failure off the panel");
 
     // The phase and the private session arrive on independent queues. Neither arrival order may
     // expose a credential while the panel still says setup is required. Once the offered network
@@ -1489,18 +2211,14 @@ int main(int argc, char** argv) {
     tick(0);
 
     auto save_beta_handoff = [&](const char* name) {
-        const auto path = out / (std::string{"beta-handoff-"} + name + ".rgb565");
-        FILE* const file = std::fopen(path.c_str(), "wb");
-        require(file != nullptr, "beta handoff frame opens");
-        require(std::fwrite(pixels.data(), 2, pixels.size(), file) == pixels.size(),
-                "beta handoff frame writes");
-        std::fclose(file);
+        save_frame(std::string{"beta-handoff-"} + name, "beta handoff frame opens",
+                   "beta handoff frame writes");
     };
     auto assert_no_setup_residue = [&] {
         Drawn drawn;
         collect(lv_screen_active(), drawn);
         require(drawn.labels.count(session_password) == 0 &&
-                    drawn.labels.count("PRD-SETUP-A1B2") == 0 &&
+                    drawn.labels.count("PRD-Setup-A1B2") == 0 &&
                     drawn.labels.count("Checking that network") == 0,
                 "successful setup leaves no visible credential or validation copy");
     };
@@ -1737,12 +2455,8 @@ int main(int argc, char** argv) {
                 tick(16);
             }
             require(running_title() == target, "each dot state is reached");
-            const auto path = out / ("erasing-" + std::to_string(wanted) + "dot.rgb565");
-            auto* file = std::fopen(path.c_str(), "wb");
-            require(file, "dot frame file");
-            require(std::fwrite(pixels.data(), 2, pixels.size(), file) == pixels.size(),
-                    "dot frame write");
-            std::fclose(file);
+            save_frame("erasing-" + std::to_string(wanted) + "dot", "dot frame file",
+                       "dot frame write");
         }
         const int height = label_height(lv_screen_active(), "Erasing settings");
         require(height > 0 && height <= theme::kLineTitle,
@@ -1861,6 +2575,361 @@ int main(int argc, char** argv) {
                 "no message composition acquired an activity loop");
     }
     std::puts("PASS erase activity cadence, boundaries, idle, Off pause, re-entry, invariance");
+
+    // Every user-visible failure cause follows the real controller through the complete first
+    // entry, including both generated-width credential fixtures.
+    for (const auto wide_network :
+         {std::string_view{"PRD-Setup-FFFF"}, std::string_view{"PRD-Setup-AAAA"}}) {
+        // AAAA is a widest allowed hex suffix in the committed Body face (125 px
+        // including the prefix). W repeated 12 times maximises the 12-character advance.
+        constexpr std::string_view wide_password = "WWWWWWWWWWWW";
+        constexpr std::string_view address = "http://192.168.4.1";
+        const std::array manual{"Network", wide_network.data(), "Password", wide_password.data(),
+                                "Address", address.data()};
+        prd::ui::SetupSession wide_session;
+        require(wide_session.ssid.assign(wide_network) &&
+                    wide_session.password.assign(wide_password) && wide_session.url.assign(address),
+                "wide generated setup credentials fit the session");
+        using Reason = prd::app_model::PrinterValidationReason;
+        using Stage = prd::app_model::PrinterValidationStage;
+        constexpr struct {
+            prd::app_model::PrinterValidationFailure failure;
+            const char* reason;
+            const char* action;
+        } cases[]{
+            {{Stage::Status, Reason::TransportFailed, 200},
+             "Printer response incomplete",
+             "Retry on the setup page."},
+            {{Stage::Status, Reason::None, 0}, "That did not work", "Scan the QR code."},
+            {{Stage::Status, Reason::Timeout, 0}, "No reply", "Try again."},
+            {{Stage::VersionProbe, Reason::Unreachable, 0},
+             "Printer unreachable",
+             "Check printer power and address."},
+            {{Stage::VersionProbe, Reason::Unauthorized, 403},
+             "Printer access denied",
+             "Check the PrusaLink API key."},
+            {{Stage::Status, Reason::PrinterError, 503}, "Server error", "Try again."},
+            {{Stage::Status, Reason::HostUnusable, 0}, "No link", "Scan the QR code."},
+            {{Stage::Status, Reason::MalformedBody, 200}, "Bad reply", "Scan the QR code."},
+        };
+
+        auto* screen = lv_screen_active();
+        Frame previous_title{};
+        const auto title_ink = [&](lv_obj_t* const title, const int qr_top) {
+            // Isolate the renderer's actual ink, including pixels a sibling could cover.
+            // The title's transparent layout bounds do not describe its animated glyphs.
+            const auto composed = pixels;
+            lv_obj_add_flag(title, LV_OBJ_FLAG_HIDDEN);
+            lv_refr_now(d);
+            const auto beneath = pixels;
+            lv_obj_remove_flag(title, LV_OBJ_FLAG_HIDDEN);
+
+            auto* const parent = lv_obj_get_parent(title);
+            std::vector<lv_obj_t*> siblings;
+            for (std::uint32_t index = 0; index < lv_obj_get_child_count(parent); ++index) {
+                auto* const child = lv_obj_get_child(parent, static_cast<std::int32_t>(index));
+                if (child != title && !lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN)) {
+                    siblings.push_back(child);
+                    lv_obj_add_flag(child, LV_OBJ_FLAG_HIDDEN);
+                }
+            }
+            lv_refr_now(d);
+
+            lv_area_t ink{w, h, 0, 0};
+            unsigned ink_pixels = 0;
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    const auto index = static_cast<std::size_t>(y * w + x);
+                    if (pixels[index] != pixels.front()) {
+                        const bool overlaps_qr = x >= kSetupQrLeft &&
+                                                 x < kSetupQrLeft + kSetupQrSide && y >= qr_top &&
+                                                 y < qr_top + kSetupQrSide;
+                        require(!overlaps_qr && beneath[index] == pixels.front() &&
+                                    composed[index] == pixels[index],
+                                "title ink avoids the complete QR, the action and all manual ink");
+                        ++ink_pixels;
+                        ink.x1 = std::min<std::int32_t>(ink.x1, x);
+                        ink.y1 = std::min<std::int32_t>(ink.y1, y);
+                        ink.x2 = std::max<std::int32_t>(ink.x2, x);
+                        ink.y2 = std::max<std::int32_t>(ink.y2, y);
+                    }
+                }
+            }
+            require(ink_pixels > 18, "the truthful title has actual native ink on every frame");
+            const Frame isolated = pixels;
+            for (auto* const sibling : siblings) {
+                lv_obj_remove_flag(sibling, LV_OBJ_FLAG_HIDDEN);
+            }
+            lv_refr_now(d);
+            require(pixels == composed, "isolating title ink preserves the full ordinary frame");
+            return std::pair{ink, isolated};
+        };
+        const auto check_manual = [&](const std::string_view reason, const std::string_view action,
+                                      const int qr_top) {
+            auto bottom = theme::kCanvasContent.y - 1;
+            for (const auto text : {reason, action}) {
+                if (text.empty()) {
+                    continue;
+                }
+                auto* label = visible_label(screen, text);
+                require(label, "wide setup keeps both reason and action");
+                require(lv_obj_get_style_text_opa(label, LV_PART_MAIN) >=
+                            theme::kSetupFailureEntryLevel,
+                        "wide setup copy stays within the accepted fade range");
+                lv_area_t box{};
+                lv_obj_get_coords(label, &box);
+                require(box.y1 > bottom && box.y2 < qr_top,
+                        "wide setup keeps copy ordered and clear of the QR quiet zone");
+                const auto y = text == reason ? theme::kCanvasContent.y
+                                              : theme::kCanvasContent.y + theme::kLineTitle +
+                                                    theme::kSpace1 / 2;
+                const auto height = text == reason ? theme::kLineTitle : theme::kLineBody;
+                require(box.x1 == theme::kCanvasContent.x && box.y1 == y &&
+                            lv_area_get_width(&box) == theme::kCanvasContent.width &&
+                            lv_area_get_height(&box) == height,
+                        "wide setup copy starts in its final native rectangles");
+                const auto role =
+                    text == reason ? theme::TextRole::StateTitle : theme::TextRole::Body;
+                require(lv_obj_get_style_text_font(label, LV_PART_MAIN) ==
+                            prd::ui::fonts::for_role(role),
+                        "the settled reason and action use their exact native type roles");
+                bottom = box.y2;
+            }
+            for (const auto text : manual) {
+                auto* label = visible_label(screen, text);
+                require(label, "wide setup keeps all six complete manual labels");
+                lv_area_t box{};
+                lv_obj_get_coords(label, &box);
+                require(box.y1 > bottom && box.y2 < theme::kCanvasContent.bottom() &&
+                            box.x1 >= theme::kCanvasContent.x && box.x2 < kSetupQrLeft,
+                        "wide setup fits manual labels under copy inside the inset");
+                if (text == wide_password) {
+                    require(lv_area_get_height(&box) == 2 * theme::kLineBody,
+                            "the full wide password remains two readable body lines");
+                }
+                bottom = box.y2;
+            }
+        };
+
+        for (const auto& test : cases) {
+            blank();
+            controller::set_setup_session(wide_session);
+            controller::apply(setup);
+            tick(0);
+            tick(1120);
+            tick(1120);
+            const auto wide_offer = pixels;
+            controller::apply(validating);
+            tick(0);
+            tick(1120);
+
+            failed.setup_failure = test.failure;
+            controller::apply(failed);
+            recovery_qr_visible = true;
+            tick(0);
+            const auto qr_matches = [&](const int candidate_top) {
+                for (int row = 0; row < kSetupQrSide; ++row) {
+                    const auto source = wide_offer.begin() + (kSetupQrTop + row) * w + kSetupQrLeft;
+                    const auto actual = pixels.begin() + (candidate_top + row) * w + kSetupQrLeft;
+                    if (!std::equal(source, source + kSetupQrSide, actual)) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            require(qr_matches(kSetupQrTop), "wide recovery starts on the validation QR");
+            int last_qr_top = kSetupQrTop;
+            unsigned action_at = 0;
+            std::array<lv_area_t, 7> preceding{};
+            std::array<bool, 7> previous_ink{};
+            std::array<bool, 3> manual_moved{};
+            const std::array moving{test.reason, manual[0], manual[1], manual[2],
+                                    manual[3],   manual[4], manual[5]};
+            struct TitleStep {
+                unsigned time;
+                int edge;
+                int ink_step;
+                lv_area_t from;
+                lv_area_t to;
+            };
+            const auto print_step = [&](const TitleStep& step, const char* metric) {
+                std::fprintf(stderr,
+                             "Title %s (%s) %s at %u->%u ms: edge=%d px, core-to-support=%d px, "
+                             "ink=(%d,%d,%d,%d)->(%d,%d,%d,%d)\n",
+                             test.reason, wide_network.data(), metric, step.time - 1, step.time,
+                             step.edge, step.ink_step, step.from.x1, step.from.y1, step.from.x2,
+                             step.from.y2, step.to.x1, step.to.y1, step.to.x2, step.to.y2);
+            };
+            TitleStep peak_edge{};
+            TitleStep peak_ink{};
+            for (unsigned time = 0; time <= kRecoveryQrEntryMs; ++time) {
+                if (time > 0) {
+                    tick(1);
+                }
+                const auto qr_top = recovery_qr_top(wide_offer);
+                require(qr_top >= last_qr_top && qr_top - last_qr_top <= 2,
+                        "wide recovery advances monotonically without a pixel jump");
+                const bool action_visible = qr_top >= kRecoveryActionBottom;
+                if (!action_at && action_visible) {
+                    action_at = time;
+                }
+                last_qr_top = qr_top;
+                const auto* const action = visible_label(screen, test.action);
+                require((action != nullptr) == action_visible,
+                        "the action appears at its first clear frame and stays visible");
+                require(!visible_label(screen, "Checking that network"),
+                        "the previous Checking text is absent throughout failure entry");
+                std::array<lv_area_t, moving.size()> boxes{};
+                std::array<bool, moving.size()> drawn{};
+                auto* const title = visible_label(screen, test.reason);
+                require(title, "the current reason is retained");
+                auto [reason, isolated] = title_ink(title, qr_top);
+                boxes[0] = reason;
+                drawn[0] = true;
+                require(reason.x1 >= theme::kCanvasContent.x &&
+                            reason.x2 < theme::kCanvasContent.right() &&
+                            reason.y1 >= theme::kCanvasContent.y &&
+                            reason.y2 < kRecoveryActionBottom,
+                        "the animated reason stays inside the inset");
+                if (time > 0) {
+                    const auto& from = preceding[0];
+                    const auto edge =
+                        std::max({std::abs(reason.x1 - from.x1), std::abs(reason.y1 - from.y1),
+                                  std::abs(reason.x2 - from.x2), std::abs(reason.y2 - from.y2)});
+                    if (interior_jump_control && time == 1 &&
+                        std::string_view{test.reason} == "Printer response incomplete") {
+                        require(edge == 0 && previous_title == isolated,
+                                "interior jump starts from identical native title frames");
+                        jump_title_second_line(isolated, reason);
+                    }
+                    const int ink_step = title_ink_step(previous_title, isolated, from, reason);
+                    const TitleStep step{time, edge, ink_step, from, reason};
+                    if (edge > kMaxTitleEdgeStep) {
+                        print_step(step, "edge discontinuity");
+                    }
+                    require(edge <= kMaxTitleEdgeStep,
+                            "native title edges are continuous between adjacent ticks");
+                    if (ink_step > kMaxTitleInkStep) {
+                        print_step(step, "interior discontinuity");
+                    }
+                    require(ink_step <= kMaxTitleInkStep,
+                            "native title interior ink is continuous between adjacent ticks");
+                    if (time == 1 || edge > peak_edge.edge) {
+                        peak_edge = step;
+                    }
+                    if (time == 1 || ink_step > peak_ink.ink_step) {
+                        peak_ink = step;
+                    }
+                }
+                previous_title = isolated;
+                if (action != nullptr) {
+                    lv_area_t action_box{};
+                    lv_obj_get_coords(action, &action_box);
+                    require(reason.y2 < action_box.y1 && action_box.y2 < qr_top,
+                            "the title clears the action before its original QR-safe reveal");
+                    bool action_ink = false;
+                    for (int y = action_box.y1; y <= action_box.y2; ++y) {
+                        const auto row = pixels.begin() + y * w + action_box.x1;
+                        action_ink |=
+                            std::any_of(row, row + lv_area_get_width(&action_box),
+                                        [&](const auto pixel) { return pixel != pixels.front(); });
+                    }
+                    require(action_ink, "the action has actual visible ink on its reveal frame");
+                }
+                for (std::size_t index = 1; index < moving.size(); ++index) {
+                    auto* const label = visible_label(screen, moving[index]);
+                    require(label, "the exact cause and each complete manual label are retained");
+                    lv_obj_get_coords(label, &boxes[index]);
+                    const auto& box = boxes[index];
+                    if (lv_obj_get_style_text_opa(label, LV_PART_MAIN) < LV_OPA_MIN) {
+                        require(index >= 3, "network stays readable through the entry");
+                        continue;
+                    }
+                    drawn[index] = true;
+                    require(box.x1 >= theme::kCanvasContent.x && box.x2 < w &&
+                                box.y1 >= theme::kCanvasContent.y && box.y2 < h &&
+                                (box.x2 < kSetupQrLeft || box.y2 < qr_top ||
+                                 box.y1 >= qr_top + kSetupQrSide),
+                            "every painted box stays in the canvas outside the complete QR");
+                    for (std::size_t previous = 0; previous < index; ++previous) {
+                        if (drawn[previous]) {
+                            const auto& other = boxes[previous];
+                            require(box.y2 < other.y1 || box.y1 > other.y2,
+                                    "animated labels never paint over another label");
+                        }
+                    }
+                    if (previous_ink[index] && box.y1 != preceding[index].y1) {
+                        require(std::abs(box.y1 - preceding[index].y1) <= 1,
+                                "a visible manual label does not snap");
+                        manual_moved[(index - 1) / 2] = true;
+                    }
+                }
+                if (time == 0) {
+                    require(reason.y2 < boxes[1].y1 && reason.x2 < kSetupQrLeft &&
+                                lv_obj_get_style_text_font(title, LV_PART_MAIN) ==
+                                    prd::ui::fonts::for_role(theme::TextRole::Body),
+                            "the first frame paints the native compact reason beside the QR");
+                    require(drawn[3] && drawn[4] && drawn[5] && drawn[6] &&
+                                boxes[1].x1 == boxes[5].x1 && boxes[5].y1 < boxes[3].y1 &&
+                                boxes[4].x2 >= kSetupQrLeft,
+                            "manual fields start with the Checking order and full password width");
+                }
+                preceding = boxes;
+                previous_ink = drawn;
+            }
+            require(action_at == 91 && last_qr_top == kFailureQrTop &&
+                        std::all_of(manual_moved.begin(), manual_moved.end(),
+                                    [](const bool moved) { return moved; }),
+                    "QR, action and all three manual rows settle through the shared entry");
+            std::printf("QR and manual entry %.*s / %s: reason=0 ms, action=%u ms, endpoint=%d\n",
+                        static_cast<int>(wide_network.size()), wide_network.data(), test.reason,
+                        action_at, last_qr_top);
+            print_step(peak_edge, "peak edge");
+            print_step(peak_ink, "peak core-to-support");
+            const auto settled_positions = preceding;
+            unsigned time = kRecoveryQrEntryMs;
+            for (const auto target : {824U, 825U, 826U, 934U, 935U, 936U, 1100U}) {
+                while (time < target) {
+                    const auto step = std::min(16U, target - time);
+                    tick(step);
+                    time += step;
+                    require(qr_matches(kFailureQrTop),
+                            "wide recovery holds the final QR through the copy ramp");
+                    check_manual(test.reason, test.action, kFailureQrTop);
+                    for (std::size_t index = 1; index < moving.size(); ++index) {
+                        lv_area_t box{};
+                        lv_obj_get_coords(visible_label(screen, moving[index]), &box);
+                        const auto& settled = settled_positions[index];
+                        require(box.x1 == settled.x1 && box.y1 == settled.y1 &&
+                                    box.x2 == settled.x2 && box.y2 == settled.y2,
+                                "manual boxes hold their final positions through the copy ramp");
+                    }
+                }
+            }
+            require(!tick(16), "wide recovery copy settles without idle work");
+
+            controller::apply(validating);
+            tick(0);
+            check_validation_clearance("wide retry");
+            check_manual("", "", kFailureQrTop);
+            require(!visible_label(screen, test.reason) && !visible_label(screen, test.action) &&
+                        qr_matches(kFailureQrTop),
+                    "wide retry retires copy and holds QR");
+            tick(1120);
+            controller::apply(setup);
+            tick(0);
+            check_manual("Join this network", "", kFailureQrTop);
+            require(qr_matches(kFailureQrTop), "wide editing retains the recovery QR");
+            controller::apply(back);
+            recovery_qr_visible = false;
+            tick(0);
+            require(!visible_label(screen, wide_password) && !qr_matches(kFailureQrTop),
+                    "Back immediately retires the wide credentials and QR");
+        }
+        std::printf(
+            "PASS wide generated setup (%.*s) through %zu failure entries, retry and Back\n",
+            static_cast<int>(wide_network.size()), wide_network.data(), std::size(cases));
+    }
 
     require(prd::diagnostics::qr_temp_audit_count() > first_qr_audit_count &&
                 prd::diagnostics::qr_temp_dirty_count() == 0,

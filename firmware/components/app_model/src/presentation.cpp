@@ -66,11 +66,13 @@ bool subject_presentation_owns_panel(const AppState& state) {
     // panel lit for them. An acknowledgement drawn over an unresolved condition would replace
     // something a person still has to see.
     return resolve_presentation_layer(state) == PresentationLayer::SubjectPresentation &&
-           state.subject_condition == SubjectCondition::None;
+           (state.subject_condition == SubjectCondition::None ||
+            state.demo_return == DemoReturnPhase::Unavailable);
 }
 
 bool initial_acquisition_in_progress(const AppState& state) {
     if (!subject_presentation_owns_panel(state) || state.printer.ever_observed ||
+        state.demo_return == DemoReturnPhase::Unavailable ||
         state.printer_connection.consecutive_failures != 0 ||
         state.subject != SubjectState::AcquiringState) {
         return false;
@@ -382,6 +384,11 @@ std::string_view log_label(const PresentationLayer layer) {
 
 Presentation project(const AppState& state) {
     Presentation view;
+    if (state.demo_return == DemoReturnPhase::Waiting) {
+        view.layer = PresentationLayer::SubjectPresentation;
+        view.returning_to_printer = true;
+        return view;
+    }
 
     view.layer = resolve_presentation_layer(state);
 
@@ -390,11 +397,17 @@ Presentation project(const AppState& state) {
     view.subject = state.subject;
     view.subject_condition = state.subject_condition;
     view.confidence = state.confidence;
+    const bool status_mode = state.display.preferences.mode == DisplayMode::PrinterStatus;
 
     view.device_fault = state.device_fault;
     view.device_operation = state.device_operation;
     view.boot_phase = state.boot.phase;
     view.provisioning = state.provisioning;
+    view.setup_failure = state.setup_failure;
+    view.setup_reopen_reason = state.setup_reopen_reason;
+    if (view.setup_reopen_reason == SetupReopenReason::AccessPointStartFailed) {
+        view.setup_ap_failure_generation = state.setup_ap_failure_generation;
+    }
     view.access_condition = state.access_condition;
     view.acquiring_connection = initial_acquisition_in_progress(state);
     view.modal_surface = state.modal_surface;
@@ -412,6 +425,9 @@ Presentation project(const AppState& state) {
     // Before resolve_components(), which reads it, and before the content seam that reads it to
     // decide whether Ready carries a title at all.
     view.at_visual_rest = presentable && subject_is_at_visual_rest(state, view.layer);
+    view.ready_withheld = presentable && status_mode && state.printer.ever_observed &&
+                          state.subject == SubjectState::AcquiringState &&
+                          state.subject_condition == SubjectCondition::None;
 
     // §11.5: stale values are presentable only behind an explicit indicator, and
     // only while there is something to mark.
@@ -447,6 +463,8 @@ Presentation project(const AppState& state) {
     // The same seam, published rather than re-derived downstream — see the field's contract.
     view.observation_lost_eligible = subject_presentation_owns_panel(state);
     view.observation_lost_origin = state.loss_episode.origin;
+    view.demo_return_unavailable =
+        view.observation_lost_acknowledgement && state.demo_return == DemoReturnPhase::Unavailable;
 
     // Identity is configuration rather than telemetry, so it survives DEGRADED confidence — but
     // not the loss of observation. §9, as revised 2026-08-31, hides it at Printer Unavailable at
@@ -473,7 +491,13 @@ bool operator==(const Presentation& lhs, const Presentation& rhs) {
     if (lhs.acquiring_connection != rhs.acquiring_connection || lhs.layer != rhs.layer ||
         lhs.device_fault != rhs.device_fault || lhs.device_operation != rhs.device_operation ||
         lhs.boot_phase != rhs.boot_phase || lhs.provisioning != rhs.provisioning ||
-        lhs.access_condition != rhs.access_condition || lhs.modal_surface != rhs.modal_surface) {
+        lhs.setup_failure != rhs.setup_failure ||
+        lhs.setup_reopen_reason != rhs.setup_reopen_reason ||
+        lhs.setup_ap_failure_generation != rhs.setup_ap_failure_generation ||
+        lhs.access_condition != rhs.access_condition || lhs.modal_surface != rhs.modal_surface ||
+        lhs.ready_withheld != rhs.ready_withheld || lhs.user_demo != rhs.user_demo ||
+        lhs.returning_to_printer != rhs.returning_to_printer ||
+        lhs.demo_return_unavailable != rhs.demo_return_unavailable) {
         return false;
     }
 

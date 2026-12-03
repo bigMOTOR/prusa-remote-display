@@ -57,6 +57,8 @@
 // digits. If a composition ever needs a word at display size, that face's subset has to
 // grow with it.
 
+#include "app_model/printer_validation.hpp"
+
 namespace prd::ui::text {
 
 // Every user-visible string the Phase C compositions draw.
@@ -292,6 +294,22 @@ enum class TextId : std::uint8_t {
     ObservationAgeSeconds = 56,
     ObservationAgeMinutes = 57,
     ObservationUpdated = 58,
+    SetupPrinterSilent = 59,
+    SetupPrinterDenied = 60,
+    SetupPrinterBadReply = 61,
+    SetupPrinterServerError = 62,
+    SetupPrinterNoConnection = 63,
+    SetupPrinterUnreachable = 64,
+    SetupPrinterIncomplete = 65,
+    SetupCheckPrinterPower = 66,
+    SetupRetryOnPage = 67,
+    SetupRetry = 68,
+    SetupScan = 69,
+    ReturningToPrinter = 70,
+    SetupReopenAction = 71,
+    DemoReturnWaiting = 72,
+    SetupNetworkStartFailed = 73,
+    SetupSessionExpired = 74,
 };
 
 // ⛔ FIVE IDS FOR TWO SENTENCES, DELIBERATELY. FactoryResetRestartDisplay, StorageRestartDisplay,
@@ -299,11 +317,14 @@ enum class TextId : std::uint8_t {
 // entries so the four causes can be reworded independently — sharing one id would mean a change
 // written for one fault silently rewording three others, which is the "a sentence is a claim about
 // every route that emits it" rule applied to the catalogue itself.
-inline constexpr std::size_t kTextIdCount = 59;
+inline constexpr std::size_t kTextIdCount = 75;
 
 // The English string. Never empty, and always within the generated glyph subset —
 // both properties are asserted at compile time in text.cpp.
 [[nodiscard]] std::string_view lookup(TextId text_id);
+
+[[nodiscard]] TextId setup_failed_title(app_model::PrinterValidationFailure failure);
+[[nodiscard]] TextId setup_failed_action(TextId title);
 
 // Index-addressable, so a test can walk every id without repeating the list and
 // without being able to miss one.
@@ -321,7 +342,8 @@ inline constexpr std::size_t kTextIdCount = 59;
 // constexpr so it can be applied to the whole catalogue by static_assert. A build is
 // the right place to catch this: the alternative is discovering it on a panel, where a
 // missing letter looks like a font fault rather than a coverage gap.
-[[nodiscard]] constexpr bool is_renderable(const std::string_view text) {
+[[nodiscard]] constexpr bool is_renderable(const std::string_view text,
+                                           const bool demo_return_title = false) {
     for (std::size_t index = 0; index < text.size(); ++index) {
         const auto byte = static_cast<unsigned char>(text[index]);
 
@@ -333,6 +355,14 @@ inline constexpr std::size_t kTextIdCount = 59;
         if (byte == 0xC2U && (index + 1) < text.size() &&
             static_cast<unsigned char>(text[index + 1]) == 0xB0U) {
             ++index;
+            continue;
+        }
+
+        // Only the demo return title uses the face with an ellipsis glyph.
+        if (demo_return_title && byte == 0xE2U && index + 2 < text.size() &&
+            static_cast<unsigned char>(text[index + 1]) == 0x80U &&
+            static_cast<unsigned char>(text[index + 2]) == 0xA6U) {
+            index += 2;
             continue;
         }
 

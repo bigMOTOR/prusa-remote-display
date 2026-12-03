@@ -99,15 +99,20 @@ inline double record_enclosure(const OperationalPose& current, const Operational
     return std::clamp((ink_top - top(current)) / destination_clearance, 0.0, 1.0);
 }
 
+enum class ResumeLayout { Neutral, PrintingWithProgress, PrintingWithoutReadings };
+
 class OperationalMotion {
   public:
-    void resume_from_form(const FormPosition form) {
-        // New truthful copy begins in the family's existing neutral centre stack, never
-        // in a hidden previous state's outcome/unknown layout. The shared motion carries
-        // it to the current state's reviewed endpoint. No second timing or font is added.
-        current_ = operational_pose(OperationalContent{}, false, false);
+    void resume_from_form(const FormPosition form,
+                          const ResumeLayout layout = ResumeLayout::Neutral) {
+        // The post-demo stack has to fit even while the form is still open. A fresh record
+        // starts at its finished brightness and opacity while the form and telemetry move.
+        current_ = operational_pose(OperationalContent{}, false,
+                                    layout == ResumeLayout::PrintingWithoutReadings);
+        const bool show_record = layout == ResumeLayout::PrintingWithProgress;
         current_.values[OperationalPose::EnergyField] = form.energy;
-        current_.values[OperationalPose::BodyEnergy] = form.energy;
+        current_.values[OperationalPose::BodyEnergy] = show_record ? kEnergyPrinting : form.energy;
+        current_.values[OperationalPose::RecordAlpha] = show_record ? theme::kBodyLevelFull : 0;
         current_.values[OperationalPose::CycleTreatmentAlpha] =
             form_geometry(form.energy).closed ? 255.0 : 0.0;
         current_.values[OperationalPose::OffsetY] = form.offset_y;

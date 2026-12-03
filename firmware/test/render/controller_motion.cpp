@@ -11,11 +11,16 @@
 #include <filesystem>
 #include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
+#include "../host/support/fake_key_value.hpp"
 #include "../host/support/state_builders.hpp"
 #include "app_model/presentation.hpp"
 #include "app_store/store.hpp"
+#include "components/demo_marker.hpp"
 #include "controller.hpp"
+#include "display_settings_flow.hpp"
 #include "fake_source/scenarios.hpp"
 #include "fonts/fonts.hpp"
 #include "fonts/motion_fonts.hpp"
@@ -25,10 +30,13 @@
 #include "status_timeline.hpp"
 #include "theme/theme.hpp"
 #include "ui/ui.hpp"
+#include "validation/user_demo.hpp"
 
 namespace {
 constexpr int kWidth = 320, kHeight = 240, kRows = prd::ui::kDefaultDrawBufferRows;
 std::array<std::uint16_t, kWidth * kHeight> pixels{};
+std::array<std::uint16_t, kWidth * kHeight> unmarked_pixels{};
+bool compare_demo_marker = false;
 std::size_t flush_count = 0;
 alignas(4) std::array<std::uint8_t, kWidth * kRows * 2> draw_a{}, draw_b{};
 void require(bool ok, const char* message) {
@@ -43,6 +51,13 @@ void flush(lv_display_t* display, const lv_area_t* area, std::uint8_t* data) {
     const int width = area->x2 - area->x1 + 1;
     require(area->x1 >= 0 && area->x2 < kWidth && area->y1 >= 0 && area->y2 < kHeight,
             "flush stays inside canvas");
+    if (compare_demo_marker) {
+        for (int y = area->y1; y <= area->y2; ++y) {
+            std::copy_n(input + (y - area->y1) * width, width,
+                        unmarked_pixels.begin() + y * kWidth + area->x1);
+        }
+    }
+    prd::ui::controller::paint_demo_marker(*area, data);
     for (int y = area->y1; y <= area->y2; ++y) {
         for (int x = area->x1; x <= area->x2; ++x) {
             pixels[y * kWidth + x] = input[(y - area->y1) * width + x - area->x1];
@@ -184,13 +199,96 @@ std::size_t accent_pixel_count() {
 prd::app_model::Timestamp at(std::int64_t ms) {
     return std::chrono::duration_cast<prd::app_model::Timestamp>(std::chrono::milliseconds{ms});
 }
+// Bind the app-task demo flow to the actual store and controller at the renderer seam.
+class DemoPort {
+  public:
+    explicit DemoPort(const bool configured) {
+        using namespace prd;
+        (void)live.add_observer(
+            [](const app_model::AppState& state, void* context) {
+                auto& port = *static_cast<DemoPort*>(context);
+                if (!port.flow.hides_live(state)) {
+                    port.present(app_model::project(state), state.revision);
+                }
+            },
+            this);
+        app_model::ConfigurationObservation configuration;
+        configuration.status = configured ? app_model::ConfigurationStatus::Valid
+                                          : app_model::ConfigurationStatus::Missing;
+        configuration.has_printer_configuration = configured;
+        dispatch(app_model::Event::configuration_observed(at(0), configuration));
+        if (configured) {
+            app_model::NetworkObservation network;
+            network.phase = app_model::NetworkPhase::Connected;
+            dispatch(app_model::Event::network_observed(at(0), network));
+        }
+        dispatch(app_model::Event::boot_phase(at(0), app_model::BootPhase::Ready));
+        dispatch(
+            app_model::Event::provisioning_phase(at(0), app_model::ProvisioningPhase::SetupActive));
+    }
+
+    void start_demo() {
+        demo_requested_ = true;
+        advance(0);
+    }
+    void advance(const std::uint32_t ms) {
+        flow.tick(*this, at(ms), ms);
+    }
+    bool tap(const std::uint32_t ms) {
+        return flow.consume_gesture(*this, prd::app_model::Event::button_gesture(
+                                               at(ms), prd::app_model::ButtonGesture::ShortPress));
+    }
+
+    [[nodiscard]] const prd::app_model::AppState& state() const {
+        return live.state();
+    }
+    [[nodiscard]] prd::app_core::DisplaySettingsConditions conditions() const {
+        prd::app_core::DisplaySettingsConditions facts;
+        facts.setup_open = setup_open_;
+        return facts;
+    }
+    [[nodiscard]] bool setup_open() const {
+        return setup_open_;
+    }
+    [[nodiscard]] bool receive(prd::provisioning::DisplayRequest& request) {
+        if (!std::exchange(demo_requested_, false)) {
+            return false;
+        }
+        request = {prd::provisioning::DisplayAction::Demo, {}};
+        return true;
+    }
+    [[nodiscard]] prd::storage::KeyValue& storage() {
+        return storage_;
+    }
+    void dispatch(const prd::app_model::Event& event) {
+        (void)live.dispatch(event);
+    }
+    void publish(const prd::provisioning::DisplaySettings&) {}
+    void note_activity(std::uint32_t) {}
+    void present(const prd::app_model::Presentation& view, std::uint32_t) {
+        prd::ui::controller::apply(view);
+    }
+    void teardown_setup() {
+        setup_open_ = false;
+        prd::ui::controller::clear_setup_session();
+    }
+
+    prd::app_store::Store live;
+
+  private:
+    prd::app_core::DisplaySettingsFlow flow;
+    prd::test::FakeKeyValue storage_;
+    bool setup_open_{true};
+    bool demo_requested_{false};
+};
 } // namespace
 
 int main(int argc, char** argv) {
     using namespace prd;
     require(argc == 2 || (argc == 3 && (std::string(argv[2]) == "--remaining" ||
-                                        std::string(argv[2]) == "--recovery")),
-            "output directory [--remaining|--recovery]");
+                                        std::string(argv[2]) == "--recovery" ||
+                                        std::string(argv[2]) == "--user-demo")),
+            "output directory [--remaining|--recovery|--user-demo]");
     const std::string out = argv[1];
     lv_init();
     require(ui::fonts::verify(), "every generated font fits its actual reserved line box");
@@ -252,6 +350,635 @@ int main(int argc, char** argv) {
         tick(0);
         tick(ui::theme::kOperationalMotionMs);
     };
+    if (argc == 3 && std::string(argv[2]) == "--user-demo") {
+        compare_demo_marker = true;
+        unsigned checked_demo_frames = 0;
+        const auto background = lv_color_to_u16(ui::theme::colour(ui::theme::Colour::Background));
+        const auto foreground = lv_color_to_u16(ui::theme::colour(ui::theme::Colour::Primary));
+        auto verify_marker = [&](const bool expected) {
+            using ui::demo_marker::kLeft;
+            using ui::demo_marker::kTop;
+            if (!expected) {
+                require(pixels == unmarked_pixels, "live frame is byte-identical to bare render");
+                return;
+            }
+            ++checked_demo_frames;
+            unsigned strong_pixels = 0;
+            for (int y = 0; y < kHeight; ++y) {
+                for (int x = 0; x < kWidth; ++x) {
+                    const auto index = y * kWidth + x;
+                    if (x >= kLeft && x < kLeft + ui::demo_marker::kWidth && y >= kTop &&
+                        y < kTop + ui::demo_marker::kHeight) {
+                        require(unmarked_pixels[index] == background,
+                                "demo marker does not cover any scene pixel");
+                        strong_pixels += pixels[index] == foreground ? 1U : 0U;
+                    } else {
+                        require(pixels[index] == unmarked_pixels[index],
+                                "demo marker does not change pixels outside its area");
+                    }
+                }
+            }
+            require(strong_pixels == 262,
+                    "demo marker is fully visible in the first and every demo frame");
+        };
+        auto advance_visible = [&](unsigned duration, const bool marker) {
+            while (duration > 0U) {
+                const auto step = std::min(duration, 16U);
+                tick(step);
+                verify_marker(marker);
+                duration -= step;
+            }
+        };
+        // Isolate the pixels contributed by a literal label. Object presence alone can
+        // pass while all of its RGB565 glyphs are transparent.
+        const auto glyph_pixels = [&](const char* text) {
+            auto* label = label_named(lv_screen_active(), text);
+            require(label != nullptr, "first frame contains the exact current label");
+            const auto complete = pixels;
+            lv_obj_add_flag(label, LV_OBJ_FLAG_HIDDEN);
+            lv_refr_now(display);
+            std::vector<std::pair<std::size_t, std::uint16_t>> ink;
+            for (std::size_t index = 0; index < pixels.size(); ++index) {
+                const auto pixel = complete[index];
+                if (pixels[index] != pixel && ((pixel >> 11) & 31U) >= 16U &&
+                    ((pixel >> 5) & 63U) >= 32U && (pixel & 31U) >= 16U) {
+                    ink.emplace_back(index, pixel);
+                }
+            }
+            lv_obj_remove_flag(label, LV_OBJ_FLAG_HIDDEN);
+            lv_refr_now(display);
+            require(ink.size() > 10 && pixels == complete,
+                    "expected label has bright RGB565 glyphs on this frame");
+            return ink;
+        };
+        const auto live_ink = [&](const char* reading, const char* estimate) {
+            return std::array{glyph_pixels(reading), glyph_pixels("%"), glyph_pixels(estimate)};
+        };
+        const auto setup_ink = [&] {
+            return std::array{glyph_pixels("Join this network"), glyph_pixels("PRD-Setup-A1B2"),
+                              glyph_pixels("http://192.168.4.1"), glyph_pixels("Wq7mK2xP9tLr")};
+        };
+        // An unobstructed corner of the QR quiet zone, in the frozen setup layout.
+        const auto qr_corner = [&] {
+            return pixels[ui::theme::kCanvasContent.y * kWidth + ui::theme::kCanvasContent.right() -
+                          1];
+        };
+
+        ui::SetupSession fixture;
+        (void)fixture.ssid.assign("PRD-Setup-A1B2");
+        (void)fixture.password.assign("Wq7mK2xP9tLr");
+        (void)fixture.url.assign("http://192.168.4.1");
+        auto setup = app_model::project(prd::test::booted_device());
+        setup.layer = app_model::PresentationLayer::RecoveryOrProvisioning;
+        setup.provisioning = app_model::ProvisioningPhase::SetupActive;
+
+        auto old_session = fixture;
+        (void)old_session.ssid.assign("PRD-Setup-OLD1");
+        (void)old_session.password.assign("OldNetwork12");
+        (void)old_session.url.assign("http://192.168.5.1");
+        ui::controller::set_setup_session(old_session);
+        require(!ui::controller::entering_readable_setup(setup),
+                "cold setup does not request the deliberate-entry first-frame shortcut");
+        settle(setup);
+        require(labels().count("OldNetwork12") == 1, "the preceding setup session was real");
+        ui::controller::clear_setup_session();
+        settle(states[0]);
+        require(states[0].subject == app_model::SubjectState::Ready &&
+                    ui::controller::report().scene == "operational" && accent_pixel_count() > 0,
+                "manual setup starts from the current Ready arc");
+        const auto pending_ready = pixels;
+        ui::controller::set_setup_session(fixture);
+        tick(0);
+        require(
+            pixels == pending_ready && labels().count("Wq7mK2xP9tLr") == 0,
+            "a queued session before SetupActive leaves the pending Ready frame byte-identical");
+
+        require(ui::controller::entering_readable_setup(setup),
+                "manual success requests a post-wake session drain before rendering");
+        ui::controller::apply(setup);
+        tick(0);
+        const auto manual_first = pixels;
+        const auto manual_ink = setup_ink();
+        const auto current_labels = labels();
+        require(current_labels.count("PRD-Setup-OLD1") == 0 &&
+                    current_labels.count("OldNetwork12") == 0 &&
+                    current_labels.count("http://192.168.5.1") == 0,
+                "the successful first frame cannot carry credentials from an older session");
+        require(qr_corner() == background, "manual setup QR begins at zero opacity");
+        save(out + "/setup-phase-manual-open-first.rgb565");
+        tick(550);
+        const auto middle_qr = qr_corner();
+        require(middle_qr != background && setup_ink() == manual_ink,
+                "the QR appears while all manual setup glyphs hold their first-frame pixels");
+        save(out + "/setup-phase-manual-open-middle.rgb565");
+        tick(550);
+        require(qr_corner() != middle_qr && setup_ink() == manual_ink && !tick(16),
+                "the manual setup QR settles without moving or dimming the credentials");
+        save(out + "/setup-phase-manual-open-settled.rgb565");
+        std::printf("PASS manual setup first-frame title, SSID, address and password: "
+                    "%zu/%zu/%zu/%zu bright glyph pixels\n",
+                    manual_ink[0].size(), manual_ink[1].size(), manual_ink[2].size(),
+                    manual_ink[3].size());
+        verify_marker(false);
+
+        validation::UserDemo demo;
+        require(demo.start(at(0)), "demo starts");
+        const auto ready = demo.advance(at(0));
+        require(ready.has_value(), "initial demo Ready");
+        ui::controller::apply(*ready);
+        tick(0);
+        verify_marker(true);
+
+        // Target partial flushes can split the left, right, top or bottom of the marker.
+        const std::array<lv_area_t, 4> clips{{
+            {68, ui::demo_marker::kTop + 2, 76, ui::demo_marker::kTop + 6},
+            {245, ui::demo_marker::kTop + 2, 252, ui::demo_marker::kTop + 6},
+            {130, ui::demo_marker::kTop - 2, 134, ui::demo_marker::kTop + 4},
+            {130, ui::demo_marker::kTop + 7, 134, ui::demo_marker::kTop + 12},
+        }};
+        for (const auto& area : clips) {
+            std::array<std::uint16_t, 64> band{};
+            band.fill(background);
+            band.front() = 0xFFFFU;
+            const auto area_size = static_cast<std::size_t>(lv_area_get_size(&area));
+            band.at(area_size + 1U) = 0xFFFFU;
+            ui::controller::paint_demo_marker(area,
+                                              reinterpret_cast<std::uint8_t*>(band.data() + 1));
+            std::size_t offset = 1;
+            for (int y = area.y1; y <= area.y2; ++y) {
+                for (int x = area.x1; x <= area.x2; ++x) {
+                    require(band.at(offset++) ==
+                                pixels.at(static_cast<std::size_t>(y * kWidth + x)),
+                            "clipped partial band matches full demo marker pixels");
+                }
+            }
+            require(band.front() == 0xFFFFU && band.at(area_size + 1U) == 0xFFFFU,
+                    "partial demo marker writes only within the band");
+        }
+        save(out + "/00-demo-first.rgb565");
+        const auto entry = digest();
+        advance_visible(550, true);
+        require(digest() != entry, "setup-to-demo has visible production entry motion");
+        advance_visible(550, true);
+        save(out + "/01-demo-ready.rgb565");
+
+        const std::array<unsigned, 9> changes{2500,  5500,  9500,  12500, 15500,
+                                              19000, 22000, 24500, 28000};
+        unsigned now = 1100;
+        for (const auto timestamp : changes) {
+            advance_visible(timestamp - now, true);
+            const auto next = demo.advance(at(timestamp));
+            require(next.has_value(), "exact demo step present");
+            const auto prior_frame = digest();
+            ui::controller::apply(*next);
+            tick(0);
+            verify_marker(true);
+            if (timestamp == 15500) {
+                constexpr int first_gap_row = ui::demo_marker::kTop + ui::demo_marker::kHeight;
+                constexpr int gap = 4;
+                for (int y = first_gap_row; y < first_gap_row + gap; ++y) {
+                    const auto begin = pixels.cbegin() + y * kWidth + ui::demo_marker::kLeft;
+                    require(
+                        std::all_of(begin, begin + ui::demo_marker::kWidth,
+                                    [background](const auto pixel) { return pixel == background; }),
+                        "demo error ring leaves four clear rows below the demo marker");
+                }
+                save(out + "/demo-error-first.rgb565");
+            }
+            const auto boundary = digest();
+            advance_visible(550, true);
+            // 92% → 100% changes the reading within Printing. The product shows its new
+            // value immediately. The actual state changes use the production motion.
+            require(timestamp == 22000 || digest() != boundary,
+                    "intra-demo state uses the production motion");
+            advance_visible(550, true);
+            now = timestamp + 1100;
+            require(digest() != prior_frame, "every new stage changes the visible frame");
+            const auto visible = labels();
+            require(visible.count("PRD-Setup-A1B2") == 0 && visible.count("Wq7mK2xP9tLr") == 0 &&
+                        visible.count("http://192.168.4.1") == 0,
+                    "no setup identity, credential or address in a demo frame");
+            save(out + "/demo-" + std::to_string(timestamp) + ".rgb565");
+            std::printf("demo %u settled %016llx\n", timestamp,
+                        static_cast<unsigned long long>(digest()));
+        }
+
+        advance_visible(30999U - now, true);
+        require(!demo.expired(at(30999)) && demo.expired(at(31000)),
+                "demo marker remains until the finite endpoint");
+        demo.stop();
+        DemoPort warm_port(true);
+        warm_port.start_demo();
+        warm_port.advance(28000);
+        tick(0);
+        advance_visible(1100, true);
+        const auto fresh_body = validation::status_timeline_step_at(8).body;
+        const auto observed =
+            validation::apply_status_body(warm_port.live, fresh_body, at(30500), {1, 1});
+        require(observed.decoded == prusalink::DecodeError::None && observed.mutated &&
+                    observed.job_reported && labels().count("78") == 0,
+                "fresh decoded 78% stays off the synthetic panel until demo ends");
+        warm_port.advance(31000);
+        require(!warm_port.setup_open() &&
+                    warm_port.state().demo_return == app_model::DemoReturnPhase::None,
+                "a recent current reading bypasses the waiting card on timed exit");
+        tick(0);
+        verify_marker(false);
+        const auto warm_ink = live_ink("78", "15m left");
+        save(out + "/post-demo-monitoring-first.rgb565");
+        const auto monitoring_arc = accent_pixels();
+        advance_visible(550, false);
+        require(accent_pixels() != monitoring_arc && live_ink("78", "15m left") == warm_ink,
+                "immediate 78% stays readable as the operational arc moves");
+        save(out + "/post-demo-monitoring-middle.rgb565");
+        advance_visible(550, false);
+        require(labels().count("Printing") == 1 && live_ink("78", "15m left") == warm_ink,
+                "immediate 78% and its estimate have their exact settled glyph pixels at +0 ms");
+        save(out + "/post-demo-monitoring.rgb565");
+        const auto warm_settled = pixels;
+        settle(states[0]);
+        settle(app_model::project(warm_port.state()));
+        require(pixels == warm_settled,
+                "immediate return settles at the ordinary Printing endpoint");
+        std::printf("PASS immediate 78%%: %zu digit and %zu unit pixels present from +0 ms\n",
+                    warm_ink[0].size(), warm_ink[1].size());
+
+        // The unconfigured demo retains its setup AP. Restore the same session and
+        // compare both return frames with the manual successful open above.
+        ui::controller::set_setup_session(fixture);
+
+        settle(setup);
+        const auto setup_rest = digest();
+        std::uint64_t setup_first = 0;
+        for (const bool timed : {false, true}) {
+            DemoPort port(false);
+            settle(app_model::project(port.state()));
+            port.start_demo();
+            tick(0);
+            advance_visible(1100, true);
+            if (timed) {
+                port.advance(28000);
+                tick(0);
+                advance_visible(1100, true);
+                port.advance(30999);
+                tick(0);
+                verify_marker(true);
+                port.advance(31000);
+            } else {
+                require(port.tap(1200), "the demo consumes a short press");
+                verify_marker(true);
+                port.advance(1200);
+            }
+            tick(0);
+            verify_marker(false);
+            const auto setup_entry = digest();
+            require(pixels == manual_first && setup_ink() == manual_ink,
+                    "demo exits use the identical readable manual-open first RGB565 frame");
+            if (timed) {
+                require(setup_entry == setup_first,
+                        "timeout and short press restore the exact same first setup frame");
+            }
+            setup_first = setup_entry;
+            const auto prefix = timed ? "/post-demo-setup-timeout" : "/post-demo-setup";
+            save(out + prefix + "-first.rgb565");
+            const auto* setup_title = label_named(lv_screen_active(), "Join this network");
+            require(setup_title != nullptr &&
+                        lv_obj_get_style_text_opa(setup_title, LV_PART_MAIN) == LV_OPA_COVER,
+                    "setup return title is readable immediately");
+            advance_visible(550, false);
+            require(digest() != setup_entry && setup_ink() == manual_ink &&
+                        qr_corner() == middle_qr,
+                    "demo-to-setup preserves the same smooth QR-only appearance");
+            save(out + prefix + "-middle.rgb565");
+            advance_visible(550, false);
+            const auto information = labels();
+            require(port.setup_open() && information.count("PRD-Setup-A1B2") == 1 &&
+                        information.count("Wq7mK2xP9tLr") == 1 &&
+                        information.count("http://192.168.4.1") == 1 && digest() == setup_rest,
+                    "both exits retain the actual session and settle on its exact pixels");
+            save(out + prefix + ".rgb565");
+            std::printf("demo setup %s: first=%016llx settled=%016llx\n",
+                        timed ? "timeout" : "short press",
+                        static_cast<unsigned long long>(setup_first),
+                        static_cast<unsigned long long>(digest()));
+        }
+
+        // Exercise a rapid failed-then-successful reopen with the consumer seeing phase
+        // first. This also protects the view if the session mailbox cannot be drained yet.
+        auto reopen = setup;
+        reopen.provisioning = app_model::ProvisioningPhase::SetupRequired;
+        reopen.setup_reopen_reason = app_model::SetupReopenReason::AccessPointStartFailed;
+        ui::controller::clear_setup_session();
+        ui::controller::apply(reopen);
+        tick(0);
+        const auto check_no_setup_credential = [&] {
+            const auto visible = labels();
+            require(visible.count("Wq7mK2xP9tLr") == 0 && visible.count("OldNetwork12") == 0 &&
+                        visible.count("PRD-Setup-A1B2") == 0 &&
+                        visible.count("http://192.168.4.1") == 0 && qr_corner() == background,
+                    "clear and phase-first delivery never reveal an expired credential or QR");
+        };
+        check_no_setup_credential();
+        require(ui::controller::entering_readable_setup(setup),
+                "a successful retry also requests a post-wake session drain");
+        ui::controller::apply(setup);
+        tick(0);
+        check_no_setup_credential();
+        ui::controller::set_setup_session(fixture);
+        tick(0);
+        require(pixels == manual_first && setup_ink() == manual_ink,
+                "late credentials after an immediate retry produce the same usable first frame");
+        advance_visible(1100, false);
+        ui::controller::clear_setup_session();
+        reopen.setup_reopen_reason = app_model::SetupReopenReason::SessionExpired;
+        ui::controller::apply(reopen);
+        tick(0);
+        check_no_setup_credential();
+        std::puts(
+            "PASS rapid retry, phase-first arrival and immediate expiry keep credentials safe");
+
+        require(demo.start(at(40000)), "second demo starts cleanly");
+        const auto restarted = demo.advance(at(40000));
+        require(restarted.has_value(), "second Ready exists");
+
+        auto make_monitor = [] {
+            app_store::Store live;
+            app_model::ConfigurationObservation configuration;
+            configuration.status = app_model::ConfigurationStatus::Valid;
+            configuration.has_printer_configuration = true;
+            (void)live.dispatch(app_model::Event::configuration_observed(at(0), configuration));
+            app_model::NetworkObservation network;
+            network.phase = app_model::NetworkPhase::Connected;
+            (void)live.dispatch(app_model::Event::network_observed(at(0), network));
+            (void)live.dispatch(app_model::Event::boot_phase(at(0), app_model::BootPhase::Ready));
+            (void)live.dispatch(app_model::Event::provisioning_phase(
+                at(0), app_model::ProvisioningPhase::SetupActive));
+            return live;
+        };
+
+        constexpr auto waiting_context = "Waiting for a live update.";
+        constexpr auto loss_context = "Check printer power and address.";
+        const auto check_return_statement = [&](const char* title, const char* context) {
+            auto* const heading = label_named(lv_screen_active(), title);
+            auto* const body = label_named(lv_screen_active(), context);
+            require(heading && body &&
+                        lv_obj_get_style_text_opa(heading, LV_PART_MAIN) == LV_OPA_COVER &&
+                        lv_obj_get_style_text_opa(body, LV_PART_MAIN) >=
+                            ui::theme::opacity(ui::theme::Opacity::High),
+                    "first through settled post-demo frames keep both rows readable");
+            lv_obj_update_layout(heading);
+            lv_area_t heading_box{};
+            lv_area_t body_box{};
+            lv_obj_get_coords(heading, &heading_box);
+            lv_obj_get_coords(body, &body_box);
+            require(heading_box.y2 < body_box.y1 &&
+                        body_box.y2 < ui::theme::kCanvasContent.bottom(),
+                    "post-demo title and complete context fit without overlap");
+            const auto paper = lv_color_to_u16(ui::theme::colour(ui::theme::Colour::Background));
+            const auto icon_begin = pixels.cbegin() + ui::theme::kMessageSymbolPaintedTop * kWidth;
+            const auto icon_end = pixels.cbegin() + ui::theme::kMessageIdentityY * kWidth;
+            require(
+                std::any_of(icon_begin, icon_end, [paper](auto pixel) { return pixel != paper; }),
+                "post-demo icon is painted even on the first frame");
+            const auto clear_below_body = pixels.cbegin() + (body_box.y2 + 1) * kWidth;
+            require(std::all_of(clear_below_body, pixels.cend(),
+                                [paper](auto pixel) { return pixel == paper; }),
+                    "no Ready arc, old readings or other operational ink below post-demo copy");
+        };
+
+        enum class Delayed { KnownProgress, MissingProgress, TransportFailure };
+        std::uint64_t first_loss_digest = 0;
+        for (const auto outcome :
+             {Delayed::KnownProgress, Delayed::MissingProgress, Delayed::TransportFailure}) {
+            DemoPort port(true);
+            port.start_demo();
+            tick(0);
+            advance_visible(1100, true);
+            port.advance(31000);
+            require(!port.setup_open() &&
+                        port.state().demo_return == app_model::DemoReturnPhase::Waiting,
+                    "configured timed exit closes setup and waits for the printer");
+            tick(0);
+            verify_marker(false);
+            check_return_statement("Returning to printer…", waiting_context);
+            auto* title = label_named(lv_screen_active(), "Returning to printer…");
+            require(title != nullptr &&
+                        lv_obj_get_style_text_opa(title, LV_PART_MAIN) == LV_OPA_COVER,
+                    "return cue is readable on the first frame");
+            const auto* face = lv_obj_get_style_text_font(title, LV_PART_MAIN);
+            lv_font_glyph_dsc_t ellipsis{};
+            require(lv_font_get_glyph_dsc(face, &ellipsis, 0x2026U, 0) && ellipsis.box_w > 0 &&
+                        !ellipsis.is_placeholder,
+                    "literal ellipsis is backed by a painted glyph");
+            lv_obj_update_layout(title);
+            lv_point_t text_size{};
+            lv_text_get_size(&text_size, lv_label_get_text(title), face, 0, 0, LV_COORD_MAX,
+                             LV_TEXT_FLAG_NONE);
+            const auto title_width = lv_obj_get_content_width(title);
+            require(text_size.x <= title_width, "return title fits one line");
+            std::printf("demo return title=%ld/%ld px glyph=%u px\n",
+                        static_cast<long>(text_size.x), static_cast<long>(title_width),
+                        static_cast<unsigned>(ellipsis.box_w));
+            require(labels().count("PRD-Setup-A1B2") == 0 && labels().count("Printing") == 0,
+                    "waiting discloses neither credentials nor readings");
+
+            if (outcome != Delayed::TransportFailure) {
+                const bool has_progress = outcome == Delayed::KnownProgress;
+                if (has_progress) {
+                    save(out + "/return-wait-first.rgb565");
+                }
+                const auto first = digest();
+                advance_visible(550, false);
+                require(digest() != first, "return cue shares the message entry motion");
+                if (has_progress) {
+                    check_return_statement("Returning to printer…", waiting_context);
+                    save(out + "/return-wait-mid.rgb565");
+                    const auto middle = digest();
+                    advance_visible(550, false);
+                    check_return_statement("Returning to printer…", waiting_context);
+                    require(digest() != middle && !tick(16),
+                            "the waiting composition settles without idle work");
+                    save(out + "/return-wait-settled.rgb565");
+                }
+                constexpr std::string_view with_progress =
+                    R"({"printer":{"state":"PRINTING","temp_nozzle":215,"temp_bed":60},)"
+                    R"("job":{"id":173,"progress":63,"time_remaining":720}})";
+                constexpr std::string_view without_progress =
+                    R"({"printer":{"state":"PRINTING","temp_nozzle":215,"temp_bed":60},)"
+                    R"("job":{"id":173}})";
+                const auto received = validation::apply_status_body(
+                    port.live, has_progress ? with_progress : without_progress,
+                    at(has_progress ? 32500U : 32000U), {1, 1});
+                require(received.decoded == prusalink::DecodeError::None && received.mutated &&
+                            received.job_reported,
+                        "the delayed branch receives a valid production-decoded status body");
+                auto check_reading = [&] {
+                    const auto reading = app_model::project(port.state());
+                    const auto ink = labels();
+                    require(ink.count("Printing") == 1 && ink.count("Returning to printer…") == 0 &&
+                                reading.progress.known == has_progress &&
+                                ink.count("Progress unavailable") == (has_progress ? 0U : 1U) &&
+                                ink.count("63") == (has_progress ? 1U : 0U) &&
+                                ink.count("12m left") == (has_progress ? 1U : 0U),
+                            "first and settled live ink say exactly what the status body supplies");
+                };
+                tick(0);
+                verify_marker(false);
+                check_reading();
+                const auto prefix = has_progress ? "/return-live" : "/return-no-progress";
+                save(out + prefix + "-first.rgb565");
+                if (has_progress) {
+                    const auto delayed_ink = live_ink("63", "12m left");
+                    const auto first_arc = accent_pixels();
+                    advance_visible(550, false);
+                    require(accent_pixels() != first_arc &&
+                                live_ink("63", "12m left") == delayed_ink,
+                            "delayed 63% stays painted as the arc moves");
+                    save(out + prefix + "-middle.rgb565");
+                    advance_visible(550, false);
+                    require(
+                        live_ink("63", "12m left") == delayed_ink,
+                        "delayed 63% and its estimate have exact settled glyph pixels at +0 ms");
+                    const auto settled_live = pixels;
+                    settle(states[0]);
+                    settle(app_model::project(port.state()));
+                    require(pixels == settled_live,
+                            "delayed return settles at the ordinary Printing endpoint");
+                    std::printf(
+                        "PASS delayed 63%%: %zu digit and %zu unit pixels present from +0 ms\n",
+                        delayed_ink[0].size(), delayed_ink[1].size());
+                } else {
+                    // Inspect native RGB565 rather than assuming the layout boxes agree.
+                    // With the label temporarily suppressed, its full area plus a one-pixel
+                    // border must be free of other ink, including an occluded ring stroke.
+                    const auto assert_clearance = [&] {
+                        auto* action = label_named(lv_screen_active(), "Progress unavailable");
+                        require(action != nullptr, "missing-progress text is present");
+                        lv_area_t box{};
+                        lv_obj_get_coords(action, &box);
+                        const auto complete = pixels;
+                        lv_obj_add_flag(action, LV_OBJ_FLAG_HIDDEN);
+                        lv_refr_now(nullptr);
+                        const auto paper =
+                            lv_color_to_u16(ui::theme::colour(ui::theme::Colour::Background));
+                        std::size_t letters = 0;
+                        for (auto y = box.y1 - 1; y <= box.y2 + 1; ++y) {
+                            for (auto x = box.x1 - 1; x <= box.x2 + 1; ++x) {
+                                const auto i = y * kWidth + x;
+                                require(pixels[i] == paper,
+                                        "returning to Printing absence copy clears arc by a pixel");
+                                letters += static_cast<std::size_t>(complete[i] != pixels[i]);
+                            }
+                        }
+                        lv_obj_remove_flag(action, LV_OBJ_FLAG_HIDDEN);
+                        lv_refr_now(nullptr);
+                        require(letters > 10 && complete == pixels,
+                                "absence glyphs were painted and the probe leaves pixels intact");
+                    };
+                    assert_clearance();
+                    const auto first_arc = accent_pixels();
+                    for (unsigned ms = 0; ms < 1100;) {
+                        const auto elapsed = std::min(ms < 550 ? 550 - ms : 1100 - ms, 16U);
+                        tick(elapsed);
+                        ms += elapsed;
+                        check_reading();
+                        assert_clearance();
+                        if (ms == 550) {
+                            require(accent_pixels() != first_arc,
+                                    "post-demo absence does not freeze the moving arc");
+                            save(out + prefix + "-middle.rgb565");
+                        }
+                    }
+                    std::puts("PASS all 71 no-progress handover frames have clear, truthful copy");
+                }
+                check_reading();
+                save(out + prefix + "-settled.rgb565");
+                std::printf("delayed live progress=%s: true reading visible first and settled\n",
+                            has_progress ? "63%, 12m left" : "absent");
+            } else {
+                app_model::ConnectionObservation timeout;
+                timeout.phase = app_model::ConnectionPhase::PrinterUnavailable;
+                port.dispatch(app_model::Event::connection_observed(at(35000), timeout));
+                tick(0);
+                verify_marker(false);
+                require(app_model::project(port.state()).demo_return_unavailable &&
+                            labels().count("Returning to printer…") == 0 &&
+                            labels().count(waiting_context) == 0 && labels().count("!") == 1,
+                        "only the post-demo loss uses the warning statement immediately");
+                check_return_statement("Printer unavailable", loss_context);
+                save(out + "/return-unavailable-first.rgb565");
+                first_loss_digest = digest();
+                advance_visible(800, false);
+                check_return_statement("Printer unavailable", loss_context);
+                const auto middle = digest();
+                require(middle != first_loss_digest, "the loss action and mark visibly progress");
+                save(out + "/return-unavailable-mid.rgb565");
+                advance_visible(800, false);
+                check_return_statement("Printer unavailable", loss_context);
+                require(digest() != middle && !tick(16),
+                        "the loss statement settles on the existing acknowledgement clock");
+                save(out + "/return-unavailable-settled.rgb565");
+
+                const auto settled_loss = digest();
+                port.dispatch(app_model::Event::display_idle_timer_fired(at(55000)));
+                tick(0);
+                require(digest() == settled_loss && labels().count(loss_context) == 1,
+                        "post-demo loss retains only its last frame during the ordinary fade");
+                tick(ui::scene::kUnavailableOutgoingMs);
+                require(labels().count(loss_context) == 0 &&
+                            !ui::controller::report().observation_lost_acknowledged,
+                        "post-demo loss clears at the ordinary outgoing boundary");
+            }
+        }
+
+        // A stale live form was never shown during the demo, and the synthetic form
+        // must not carry ink across the new loss copy.
+        auto demo_printing = states[2];
+        demo_printing.user_demo = true;
+        settle(demo_printing);
+        verify_marker(true);
+        auto expired_live = make_monitor();
+        (void)expired_live.dispatch(app_model::Event::printer_snapshot(
+            at(1), prd::test::printer_snapshot(app_model::PrinterState::Printing, 1)));
+        (void)expired_live.dispatch(app_model::Event::demo_monitoring_resumed(at(60002)));
+        ui::controller::apply(app_model::project(expired_live.state()));
+        tick(0);
+        verify_marker(false);
+        require(digest() == first_loss_digest,
+                "direct loss and delayed loss begin from the same post-demo statement");
+        save(out + "/return-expired-first.rgb565");
+
+        settle(*restarted);
+        verify_marker(true);
+        auto same_ready = *restarted;
+        same_ready.user_demo = false;
+        ui::controller::apply(same_ready);
+        tick(0);
+        verify_marker(false);
+        save(out + "/post-demo-same-ready.rgb565");
+
+        settle(*restarted);
+        verify_marker(true);
+        auto reset = setup;
+        reset.modal_surface = app_model::ModalSurface::FactoryResetConfirmation;
+        settle(reset);
+        verify_marker(false);
+        require(ui::controller::report().scene == "factory-reset",
+                "higher-priority reset takes the panel without a demo marker");
+
+        std::printf("PASS %u synthetic frames with persistent marker, no overlap, both exits\n",
+                    checked_demo_frames);
+#if PRD_ASAN_MODE == 1
+        lv_mem_monitor_t memory{};
+        lv_mem_monitor(&memory);
+        require(memory.max_used <= LV_MEM_SIZE, "demo fits the 64 KiB LVGL pool");
+        std::printf("LVGL 64 KiB pool peak %zu bytes\n", memory.max_used);
+#endif
+        std::puts("PASS user-demo production controller, setup entry, nine steps, both exits");
+        lv_display_delete(display);
+        lv_deinit();
+        return 0;
+    }
     const std::array<app_model::Presentation, 7> age_states{
         states[0], states[1], states[2], states[3], states[4], states[5], unknown};
     const char* age_names[] = {"Ready",     "Preparing", "Printing", "Paused",

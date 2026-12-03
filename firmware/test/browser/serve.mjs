@@ -34,15 +34,23 @@ let pollIndex = 0;
 let token = "harness-token";
 let posts = [];
 let updatePosts = [];
+let diagnosticPosts = [];
+let displayState = {};
+let displayPosts = [];
+let demoPolls = 0;
 let result = null;
 const waiters = [];
 
 export function arm(scenario) {
+  displayState = scenario.display ?? {};
+  displayPosts = [];
+  demoPolls = 0;
   active = scenario;
   pollIndex = 0;
   token = "harness-token";
   posts = [];
   updatePosts = [];
+  diagnosticPosts = [];
   result = null;
 }
 
@@ -52,6 +60,14 @@ export function submissions() {
 
 export function updateSubmissions() {
   return updatePosts;
+}
+
+export function displaySubmissions() {
+  return displayPosts;
+}
+
+export function diagnosticSubmissions() {
+  return diagnosticPosts;
 }
 
 // How many /api/status requests the page has made. Each submission below is stamped with the count
@@ -102,18 +118,19 @@ export function start(port) {
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
 
-    // ⛔ THE PAGE UNDER TEST RUNS IN A 375-WIDE IFRAME, AND THAT IS NOT A CONVENIENCE.
+    // The page under test runs in an iframe at the scenario's phone width.
     // Chrome clamps --window-size to a 500 px minimum on macOS, so a run that asked for 375
     // silently laid out at 500 and the screenshot was cropped rather than phone-width — an
-    // instrument reporting a width it did not have. An iframe of exactly 375x812 gives the real
+    // instrument reporting a width it did not have. An iframe with explicit dimensions gives the real
     // page a real phone viewport, and being same-origin the driver can still reach into it.
     if (req.method === "GET" && url.pathname === "/") {
+      const width = active.width ?? 375;
       const wrapper =
         `<!doctype html><html><head><meta charset="utf-8"><title>harness</title>` +
         `<style>html,body{margin:0;background:#000}` +
-        `iframe{width:375px;height:812px;border:0;display:block}</style></head><body>` +
+        `iframe{width:${width}px;height:812px;border:0;display:block}</style></head><body>` +
         `<iframe id="frame" src="/page"></iframe>` +
-        `<script>window.__scenario=${JSON.stringify(active.name)};</script>` +
+        `<script>window.__scenario=${JSON.stringify(active.name)};window.__viewportWidth=${width};</script>` +
         `<script src="/__driver.js"></script></body></html>`;
       send(res, 200, wrapper, TYPES["index.html"]);
       return;
@@ -137,7 +154,8 @@ export function start(port) {
     }
 
     if (req.method === "GET" && url.pathname === "/api/status") {
-      const state = nextStatus();
+      const scripted = nextStatus();
+      const state = typeof scripted === "string" ? { setupState: scripted } : scripted;
       send(
         res,
         200,
@@ -158,11 +176,45 @@ export function start(port) {
           updateVersion: active.updateVersion ?? "",
           updateInstalling: active.updateInstalling === true,
 
-          setupState: state,
-          setupReason: state === "failed" ? active.reason || "wifi-unreachable" : "",
+          setupReason: state.setupState === "failed" ? active.reason || "wifi-unreachable" : "",
+          ...state,
+          ...displayState,
+          ...(demoPolls > 0 ? { demoRunning: demoPolls-- > 1, canShowDemo: demoPolls === 0,
+                                canAdjustDisplay: demoPolls === 0 } : {}),
         }),
         "application/json",
       );
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/diagnostic-report") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      let parsed = {};
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        /* recorded as raw below */
+      }
+      diagnosticPosts.push({ raw: body, parsed, headers: { ...req.headers } });
+      const diagnosticReport = active.reports?.[parsed?.reportId];
+      send(res, diagnosticReport === undefined ? 409 : 200,
+        JSON.stringify({ diagnosticReport }), "application/json");
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/display") {
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      displayPosts.push({ raw, headers: { ...req.headers } });
+      if (raw === '"demo"') {
+        demoPolls = 2;
+      } else {
+        const [displayMode, backlight] = JSON.parse(raw).map(String);
+        displayState = { ...displayState, displayMode, backlight, displaySettingsRevision: "1",
+                         displaySettingsSaved: true };
+      }
+      send(res, 200, '{"accepted":true}', "application/json");
       return;
     }
 

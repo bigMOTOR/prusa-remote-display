@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <set>
 
@@ -12,6 +13,7 @@
 #include "scenes/operational_content.hpp"
 #include "scenes/operational_energy.hpp"
 #include "support/state_builders.hpp"
+#include "text/scene_text.hpp"
 #include "text/text.hpp"
 
 // The per-state content suite — the whole operational family's Phase D scene decisions.
@@ -470,8 +472,48 @@ TEST(OperationalContentTests, PreparingsSubtitleCannotReturnWithoutAMachineSuppl
     // The owner-selected remaining-time templates add two entries for Printing estimates;
     // they cannot invent a Preparing activity or make its third line visible.
     // Observation-age templates and the compact heading qualify freshness, never Preparing activity.
-    EXPECT_EQ(kTextIdCount, 59U) << "a catalogue entry was added; if it is a Preparing subtitle, "
-                                    "API Research Report §16.4 has to have been superseded first";
+    // These reason and action entries are consumed only in SetupFailed.
+    constexpr std::size_t kPriorTextCount = 59U;
+    constexpr std::array kSetupFailureTitles{
+        TextId::SetupPrinterSilent,
+        TextId::SetupPrinterDenied,
+        TextId::SetupPrinterBadReply,
+        TextId::SetupPrinterServerError,
+        TextId::SetupPrinterNoConnection,
+        TextId::SetupPrinterUnreachable,
+        TextId::SetupPrinterIncomplete,
+        TextId::SetupCheckPrinterPower,
+        TextId::SetupRetryOnPage,
+        TextId::SetupRetry,
+        TextId::SetupScan,
+    };
+    // This cue is drawn by Access during the bounded demo handover.
+    constexpr auto kDemoReturnTitleIndex = kPriorTextCount + kSetupFailureTitles.size();
+    EXPECT_EQ(prd::ui::text::text_id_at(kDemoReturnTitleIndex), TextId::ReturningToPrinter);
+    // The setup expiry action belongs exclusively to the provisioning scene.
+    constexpr auto kSetupReopenActionIndex = kDemoReturnTitleIndex + 1;
+    EXPECT_EQ(prd::ui::text::text_id_at(kSetupReopenActionIndex), TextId::SetupReopenAction);
+    constexpr auto kDemoReturnWaitingIndex = kSetupReopenActionIndex + 1;
+    EXPECT_EQ(prd::ui::text::text_id_at(kDemoReturnWaitingIndex), TextId::DemoReturnWaiting);
+    // Both recovery causes are titles in provisioning, separate from operational activity.
+    constexpr auto kSetupRecoveryTitleIndex = kDemoReturnWaitingIndex + 1;
+    constexpr std::array kSetupRecoveryTitles{
+        TextId::SetupNetworkStartFailed,
+        TextId::SetupSessionExpired,
+    };
+    constexpr auto& provisioning_ids = prd::ui::text::kProvisioningTextIds;
+    for (std::size_t index = 0; index < kSetupRecoveryTitles.size(); ++index) {
+        const auto id = kSetupRecoveryTitles[index];
+        EXPECT_EQ(prd::ui::text::text_id_at(kSetupRecoveryTitleIndex + index), id);
+        EXPECT_NE(std::find(provisioning_ids.begin(), provisioning_ids.end(), id),
+                  provisioning_ids.end());
+    }
+    EXPECT_EQ(kTextIdCount, kSetupRecoveryTitleIndex + kSetupRecoveryTitles.size())
+        << "a catalogue entry was added; if it is a Preparing subtitle, "
+           "API Research Report §16.4 has to have been superseded first";
+    for (std::size_t index = 0; index < kSetupFailureTitles.size(); ++index) {
+        EXPECT_EQ(prd::ui::text::text_id_at(kPriorTextCount + index), kSetupFailureTitles[index]);
+    }
 
     for (std::size_t index = 0; index < kTextIdCount; ++index) {
         const auto word = prd::ui::text::lookup(prd::ui::text::text_id_at(index));

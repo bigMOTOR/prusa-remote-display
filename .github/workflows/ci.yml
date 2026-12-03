@@ -190,6 +190,8 @@ jobs:
 
       - name: Check real GitHub OTA download URL headroom
         if: ${{ !cancelled() }}
+        env:
+          OTA_RELEASE_METADATA_TOKEN: ${{ github.token }}
         run: python3 firmware/tools/check-github-ota-url.py
 
   # --- browser-tests (not numbered in §13.2) ------------------------------
@@ -269,8 +271,8 @@ jobs:
   host-tests:
     name: Host Tests (Linux)
     runs-on: ubuntu-24.04
-    # Safety ceiling, not a claimed measured GitHub duration. The renderer also
-    # retains its narrower 20-minute bound; first hosted-run timing remains owed.
+    # Keep a 45-minute job ceiling and a narrower 30-minute renderer timeout.
+    # The renderer previously reached late negative controls before timing out.
     timeout-minutes: 45
     env:
       CC: clang-18
@@ -300,7 +302,7 @@ jobs:
       # Real LVGL controller and review instruments, including font restoration and
       # post-final sleep. Uses the checksum-pinned LVGL preparation, not ESP-IDF hardware.
       - name: Run native renderer with ASan and UBSan
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: bash ./firmware/tools/test-render.sh
 
       - name: Upload test logs on failure
@@ -347,6 +349,25 @@ jobs:
 
       - name: Verify ESP-IDF version
         run: . "${IDF_PATH}/export.sh" && test "$(idf.py --version)" = "ESP-IDF v5.5.4"
+
+      # Exercise the normal host admission suite with the same parser the device builds.
+      - name: Test provisioning admission with ESP-IDF v5.5.4 cJSON
+        shell: bash
+        run: |
+          . "${IDF_PATH}/export.sh"
+          test "$(idf.py --version)" = "ESP-IDF v5.5.4"
+          parser_dir="${IDF_PATH}/components/json/cJSON"
+          (
+            cd "$parser_dir"
+            sha256sum -c - <<'EOF'
+          298581a04a36c0165da4b0aade235c23088cb2faa58651d720ea2f3706ed0b0d  cJSON.c
+          25b0145150d500498e4d209cec69c18c42cf818bffcc54690be3b895a2a16dee  cJSON.h
+          EOF
+          )
+          env -u IDF_PATH cmake -S firmware/test/host -B firmware/build/f8-cjson -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug "-DPRD_HOST_CJSON_DIR=$parser_dir"
+          cmake --build firmware/build/f8-cjson --target prd_provisioning_admission_tests --parallel 2
+          ctest --test-dir firmware/build/f8-cjson -R '^ProvisioningServerAdmission\.' --output-on-failure --no-tests=error
 
       - name: Build debug profile
         env:

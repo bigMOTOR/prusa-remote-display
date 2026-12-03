@@ -43,6 +43,7 @@
 #include "diagnostics/tags.hpp"
 #include "diagnostics/task_report.hpp"
 #include "display/display.hpp"
+#include "display_settings_flow.hpp"
 #include "exclusive_operation.hpp"
 #include "factory_reset.hpp"
 #include "network/discovery.hpp"
@@ -223,6 +224,7 @@ static_assert(CONFIG_ESP_IPC_TASK_STACK_SIZE >= 2560,
 // application task and the boot flow both reach it, and because a 2 kB object has no
 // business on a task stack.
 app_store::Store g_store;
+DisplaySettingsFlow g_display_settings_flow;
 
 QueueHandle_t g_events = nullptr;
 std::uint32_t g_events_dropped = 0;
@@ -327,6 +329,9 @@ std::uint32_t g_display_activity_ms = 0;
 app_model::display_policy::Situation g_display_situation{};
 bool g_display_situation_seen = false;
 
+// Tracks the ordinary power deadlines even when PrinterStatus suppresses a power change.
+app_model::DisplayPower g_display_ordinary_power = app_model::DisplayPower::On;
+
 // §7.11's lastInteractionAt as this tick last saw it. A change means the reducer accepted a button
 // gesture since the previous tick, which is activity — observed rather than intercepted, so the
 // gesture keeps exactly one owner.
@@ -344,58 +349,26 @@ bool g_display_output_posted_valid = false;
 // The owner-selected brightness baselines for this checkpoint.
 constexpr app_model::display_policy::Brightness kDisplayBrightness{};
 
-// The panel's three lit control levels, in the driver's own units.
-//
-// ⛔ ABSOLUTE PRODUCT DEFAULTS, NOT A SCALING OF THE OBSERVED LEVEL — AND THAT DISTINCTION IS THE
-// WHOLE ANSWER TO "WHAT IS THE SOURCE OF TRUTH". Active and Quiet are the two levels the owner
-// selected on the panel; they are copied here unchanged. If they were instead expressed as
-// fractions of DisplayState::brightness_percent, then display::kDefaultBrightnessPercent — a
-// driver bring-up constant nobody chose as a preference — would silently become the user's
-// configuration, and every later level would inherit it. That is exactly the accidental
-// configuration this checkpoint must not create, and it is why the startup observation is NOT an
-// input here.
-//
-// ⬅️ THE STARTUP REPAIR STILL HOLDS, BY AGREEMENT RATHER THAN BY ARITHMETIC. Its purpose was that
-// the policy must never raise the panel off its validated startup level a few milliseconds after
-// boot. At boot the device is not held awake, so the tier is Quiet, and Quiet is 50 — the same
-// value display::kDefaultBrightnessPercent applies. The first tick therefore asks for the level
-// already on the panel. The observation is still dispatched and still recorded in DisplayState;
-// what changed is that it is now a RECORD of the panel rather than a SETTING for it.
-//
-// ⚠️ RECORDED DEBT, NOT HIDDEN: with the levels explicit, DisplayState::brightness_percent has no
-// remaining consumer in the policy. It belongs on the configuration/migration checkpoint's list
-// beside config::Config::brightness, dim_delay_seconds and sleep_delay_seconds — deciding what it
-// means is that checkpoint's job, not something to settle incidentally here.
-//
-// ⬅️ COMPUTED ONCE. The Dimmed conversion costs a std::pow and the inputs are compile-time
-// constants, so the answer is built on first use and never recomputed.
+// RECORDED DEBT: DisplayState::brightness_percent is an observation of the driver at startup. The old
+// ConfigV1 brightness, dim_delay_seconds and sleep_delay_seconds remain stored and unused
+// by display policy. Changing their meaning belongs to an explicit configuration migration.
+// The physically selected Standard remains Active 65, Quiet 50, and 55% of Quiet light
+// when Dimmed (control 38, duty 487). Scaling the control value instead of emitted light
+// previously produced an unreadable Dimmed endpoint.
+// The selected preset moves both lit levels by the same control step. Dimmed still has
+// the existing fraction of Quiet's emitted light, with the panel's perceptual curve applied.
 app_model::display_policy::Levels g_display_levels{};
-bool g_display_levels_valid = false;
+std::optional<app_model::Backlight> g_display_backlight;
 
-const app_model::display_policy::Levels& display_levels() {
-    if (!g_display_levels_valid) {
-        g_display_levels.active_percent = kDisplayBrightness.active_percent;
-        g_display_levels.quiet_percent = kDisplayBrightness.quiet_percent;
-
-        // ⛔ THE DISPLAY COMPONENT CONVERTS, NEVER THE POLICY. Dimmed is a fraction of the LIGHT
-        // emitted at QUIET; brightness percentages are perceptually pre-distorted, so the same
-        // fraction applied to the control value emits far less than it names — the confirmed defect
-        // the owner met as an unreadable Dimmed state. 55 % of Quiet's light is control 38, which is
-        // duty 487: the output observed at harness step D2.
+const app_model::display_policy::Levels& display_levels(const app_model::Backlight backlight) {
+    if (g_display_backlight != backlight) {
+        const auto levels = app_model::display_policy::preset_levels(backlight, kDisplayBrightness);
+        g_display_levels.active_percent = levels.active_percent;
+        g_display_levels.quiet_percent = levels.quiet_percent;
         g_display_levels.dimmed_percent = display::percent_for_light_fraction(
-            kDisplayBrightness.quiet_percent,
-            display::LightFraction{kDisplayBrightness.dimmed_light_percent_of_quiet});
-
-        g_display_levels_valid = true;
-
-        diagnostics::timeline(diagnostics::tag::kApp, "display-levels", "active",
-                              g_display_levels.active_percent, "quiet",
-                              g_display_levels.quiet_percent);
-        diagnostics::timeline(diagnostics::tag::kApp, "display-dimmed", "percent",
-                              g_display_levels.dimmed_percent, "of-quiet-light",
-                              kDisplayBrightness.dimmed_light_percent_of_quiet);
+            levels.quiet_percent, display::LightFraction{levels.dimmed_light_percent_of_quiet});
+        g_display_backlight = backlight;
     }
-
     return g_display_levels;
 }
 
@@ -410,7 +383,6 @@ void display_tick(const std::uint32_t now_ms) {
     }
 
     const app_model::AppState& state = g_store.state();
-
     const auto situation = app_model::display_policy::situation_of(state);
     const bool situation_changed = !g_display_situation_seen || situation != g_display_situation;
     const bool interacted = state.display.last_interaction_at != g_display_interaction;
@@ -425,6 +397,8 @@ void display_tick(const std::uint32_t now_ms) {
         g_display_situation = situation;
         g_display_situation_seen = true;
         g_display_interaction = state.display.last_interaction_at;
+        g_display_ordinary_power =
+            situation_changed ? app_model::DisplayPower::On : state.display.power;
     }
 
     // Evaluate the awake hold once for recession and brightness. Completed's bounded Active
@@ -440,10 +414,43 @@ void display_tick(const std::uint32_t now_ms) {
         const std::uint32_t idle_ms =
             app_model::display_policy::elapsed_ms(now_ms, g_display_activity_ms);
 
-        switch (app_model::display_policy::next_step(
-            state.display.power, idle_ms, held,
-            app_model::display_policy::recession_timings_for(state.subject, state.confidence,
-                                                             kDisplayTimings))) {
+        using app_model::DataFreshness;
+        using app_model::DisplayPower;
+        using app_model::SubjectState;
+        using app_model::display_policy::Step;
+        auto step = app_model::display_policy::next_step_for(state, idle_ms, held, kDisplayTimings);
+        if (state.display.preferences.mode == app_model::DisplayMode::PrinterStatus &&
+            (state.subject == SubjectState::Ready || state.subject == SubjectState::Completed)) {
+            const auto ordinary_power = g_display_ordinary_power;
+            const auto ordinary_step = app_model::display_policy::next_step(
+                ordinary_power, idle_ms, held,
+                app_model::display_policy::recession_timings_for(state.subject, state.confidence,
+                                                                 kDisplayTimings));
+            if (ordinary_step != Step::Hold) {
+                g_display_ordinary_power =
+                    ordinary_step == Step::Dim ? DisplayPower::Dimmed : DisplayPower::Off;
+                // A suppressed power step still supplies the clock at which Timer would age
+                // the observation. Accepted polling outcomes drive aging between these steps.
+                if (step == Step::Hold) {
+                    const auto now = platform::monotonic_time();
+                    const auto freshness = g_store.observation_freshness_at(now);
+                    const bool hold_ended =
+                        freshness == DataFreshness::Expired ||
+                        (state.subject == SubjectState::Ready && freshness == DataFreshness::Stale);
+                    if (hold_ended && state.display.power == ordinary_power) {
+                        step = ordinary_step;
+                    } else {
+                        g_store.age_observation_if_due(now);
+                    }
+                }
+            } else if (ordinary_power == DisplayPower::Off && step == Step::Hold &&
+                       (state.display.power != DisplayPower::Off ||
+                        state.confidence == app_model::Confidence::Degraded)) {
+                g_store.age_observation_after_ordinary_sleep(platform::monotonic_time());
+            }
+        }
+
+        switch (step) {
         case app_model::display_policy::Step::Dim:
             dispatch(app_model::Event::display_idle_timer_fired(platform::monotonic_time()));
             break;
@@ -464,11 +471,12 @@ void display_tick(const std::uint32_t now_ms) {
     const app_model::display_policy::Tier tier = app_model::display_policy::output_tier_for(
         held, settled.subject, settled.confidence, power);
 
+    const auto& levels = display_levels(settled.display.preferences.backlight);
     const app_model::display_policy::Output output =
 #ifdef CONFIG_PRD_VALIDATION_ACCESS_REVIEW
-        validation::access_review_output(power, tier, display_levels(), kDisplayTimings);
+        validation::access_review_output(power, tier, levels, kDisplayTimings);
 #else
-        app_model::display_policy::output_for(power, tier, display_levels(), kDisplayTimings);
+        app_model::display_policy::output_for(power, tier, levels, kDisplayTimings);
 #endif
 
     if (g_display_output_posted_valid && output == g_display_output_posted) {
@@ -509,6 +517,9 @@ void display_tick(const std::uint32_t now_ms) {
 // It must not dispatch and must not block. It does neither: project() is pure, and
 // ui::submit() overwrites a one-deep queue and returns.
 void publish_presentation(const app_model::AppState& state, void* /*context*/) {
+    if (g_display_settings_flow.hides_live(state)) {
+        return;
+    }
     ui::submit(app_model::project(state), state.revision);
 }
 
@@ -997,6 +1008,7 @@ ota::ReleaseCheckSchedule g_release_schedule;
 // Published only after both the OTA worker and this queue exist. A failed startup
 // deletes the unpublished queue, so a web callback can never use freed storage.
 std::atomic<QueueHandle_t> g_update_requests{nullptr};
+std::atomic<QueueHandle_t> g_display_settings_requests{nullptr};
 std::uint32_t g_live_ota_generation = 0;
 std::uint32_t g_admitted_live_ota_generation = 0;
 std::uint32_t g_reboot_after_revision = 0;
@@ -1024,7 +1036,7 @@ void first_boot_tick(const std::uint32_t now_ms) {
     dispatch(app_model::Event::ota_observed(platform::monotonic_time(), observation));
 }
 
-void start_setup_ap(std::uint32_t now_ms);
+void start_setup_ap(std::uint32_t now_ms, setup_entry::Origin origin);
 void start_input();
 [[nodiscard]] provisioning::SubmissionHandoff
 note_submission(const provisioning::Submitted& submitted, void* context);
@@ -1051,7 +1063,15 @@ void commit_transaction();
 void restore_station(std::uint32_t now_ms);
 void start_live_ota();
 void live_ota_tick();
+void display_settings_tick(std::uint32_t now_ms);
+void apply_queued_event(const app_model::Event& event);
+void begin_display_settings();
 [[nodiscard]] provisioning::UpdateHandoff note_update_request(void* context);
+
+bool note_display_settings(const provisioning::DisplayRequest& request, void* /*context*/) {
+    const auto requests = g_display_settings_requests.load(std::memory_order_acquire);
+    return requests != nullptr && xQueueSend(requests, &request, 0) == pdTRUE;
+}
 
 provisioning::UpdateHandoff note_update_request(void* /*context*/) {
     const std::uint8_t request = 1;
@@ -1226,6 +1246,7 @@ void boot_sequence() {
         case factory_reset::BootAction::LoadConfiguration:
             enter_boot_phase(app_model::BootPhase::LoadingConfiguration);
             loaded = load_configuration();
+            begin_display_settings();
             break;
 
         // ⛔ NOTHING IS LOADED AND NOTHING IS RECONCILED. `loaded` stays default-constructed, which
@@ -1356,14 +1377,12 @@ void app_task(void* /*argument*/) {
         app_model::Event event;
 
         if (xQueueReceive(g_events, &event, kAppTickInterval) == pdTRUE) {
-            (void)g_store.dispatch(event);
-            note_gesture(event);
+            apply_queued_event(event);
 
             // Drain whatever else is queued without blocking, so a burst is applied
             // in one pass rather than one event per tick.
             while (xQueueReceive(g_events, &event, 0) == pdTRUE) {
-                (void)g_store.dispatch(event);
-                note_gesture(event);
+                apply_queued_event(event);
             }
         } else {
             since_stack_report += kAppTickInterval;
@@ -1407,6 +1426,7 @@ void app_task(void* /*argument*/) {
         // read it without racing the reducer.
         local_interface_tick();
         live_ota_tick();
+        display_settings_tick(now_ms);
 
         // Milestone 4, stepped from here for the third instance of the same reason: all three
         // decide on state this task alone may read, and two of them write configuration.
@@ -1419,6 +1439,9 @@ void app_task(void* /*argument*/) {
         printer_supervise();
         printer_ingest();
         printer_launch();
+        if (g_store.state().demo_return == app_model::DemoReturnPhase::Waiting) {
+            g_store.age_observation_if_due(platform::monotonic_time());
+        }
 
         // ⬅️ LAST, BECAUSE EVERY STATE THIS ITERATION WILL PRODUCE HAS BEEN PRODUCED BY HERE. The
         // panel is decided from the settled picture rather than from a half-stepped one.
@@ -1809,7 +1832,7 @@ void start_connectivity(ConfigurationLoad& loaded) {
     switch (loaded.decision) {
     case ProvisioningDecision::StartSetup:
         // The boot path owns no tick, so this is where its one observation is taken.
-        start_setup_ap(monotonic_ms());
+        start_setup_ap(monotonic_ms(), setup_entry::Origin::ColdBoot);
         break;
 
     case ProvisioningDecision::DeferredToRecovery:
@@ -1843,19 +1866,19 @@ void start_connectivity(ConfigurationLoad& loaded) {
 // ruling D1 nothing prints it, so THIS CHECKPOINT CANNOT BE USED TO PROVISION A DEVICE:
 // the access point is up and its password is unknowable until the panel shows it. That is
 // the accepted shape of an infrastructure checkpoint, not an oversight.
-// The five operations setup_entry::begin() drives, bound to the real adapters.
+// setup_entry::begin() binds the order of the real adapters to the panel's setup state.
 //
 // ⛔ THEY ARE PASSED, NOT CALLED IN ORDER HERE, AND THAT IS THE POINT. Milestone 3.11 T4's F-B was
 // this function performing them in the wrong order, with no local check that could catch it. The
 // order now lives in setup_entry.cpp, where it is host-tested; what is left here is the binding.
 bool step_start_access_point(void* /*context*/) {
+    g_setup_session = network::setup_ap::new_session();
     if (network::setup_ap::start(g_setup_session)) {
         return true;
     }
 
     diagnostics::log(diagnostics::LogLevel::Error, diagnostics::tag::kNetwork,
-                     "setup access point did not start; the device cannot be provisioned "
-                     "on this boot");
+                     "setup access point did not start");
     return false;
 }
 
@@ -1872,6 +1895,7 @@ bool step_start_server(void* /*context*/) {
     server.address = network::setup_ap::address();
     server.sink = &note_submission;
     server.update_sink = &note_update_request;
+    server.display_settings_sink = &note_display_settings;
 
     if (provisioning::start(server)) {
         return true;
@@ -1912,57 +1936,37 @@ void step_discard_session(void* /*context*/) {
     ui::clear_setup_session();
 }
 
+void step_publish_setup_editing(void* /*context*/) {
+    // The persistent LAN server can receive a request before a new AP comes up. Reset its
+    // snapshot before the attempt so it cannot admit a printer step from the previous session.
+    provisioning::publish(provisioning::SetupState::Editing, {});
+}
+
+void step_open_privileged_window(void* const context) {
+    // Use the caller's observation, also used by the expiry check later in the same tick.
+    g_privileged.begin(*static_cast<const std::uint32_t*>(context));
+}
+
+void step_dispatch_setup(const app_model::Event& event, void* /*context*/) {
+    dispatch(event);
+}
+
 constexpr setup_entry::Steps kSetupSteps{
-    &step_start_access_point, &step_publish_addresses, &step_start_server,
-    &step_submit_session,     &step_discard_session,
+    &step_publish_setup_editing,  &step_start_access_point,  &step_publish_addresses,
+    &step_start_server,           &step_submit_session,      &step_discard_session,
+    &step_open_privileged_window, &platform::monotonic_time, &step_dispatch_setup,
 };
 
-void start_setup_ap(const std::uint32_t now_ms) {
-    // ⛔ THE SERVER'S SNAPSHOT IS SEEDED FIRST, BEFORE ANYTHING BELOW CAN BE REACHED — F-2, found on
-    // the board on 2026-08-26. Nothing on this path used to publish a setup state at all, so a fresh
-    // session inherited the PREVIOUS one's terminal snapshot. After a validated Wi-Fi stage that
-    // meant WifiValidated: a browser joining the new setup network was shown step 2, and
-    // admits_printer_stage() accepted a printer POST on the strength of the same stale value — while
-    // stop_setup_ap() had already cleared g_wifi_validated, so provisioning_tick() refused it as
-    // "no validated wi-fi stage". A step nobody could finish, and no route back to step 1.
-    //
-    // ⬅️ THE CREDENTIAL WAS NEVER THE PROBLEM, AND THIS IS NOT A WIPE. stop_setup_ap() is the
-    // authoritative terminal wipe — g_wifi_validated = false and wipe_submission(g_submission) —
-    // and it stays the only one. What was missing was telling the server that the flow had gone back
-    // to the beginning. This is that one statement and nothing more.
-    //
-    // ⛔ FIRST, NOT LAST, AND THAT IS THE WHOLE PLACEMENT ARGUMENT. R6 keeps the local server alive
-    // across sessions, so a request can arrive before this function has started an access point:
-    // publishing after setup_entry::begin() would leave a window in which the LAN surface still
-    // answered with the old session's state. Seeded here, the snapshot is correct from the first
-    // instant of the new session whether the server is being started or has been running all along.
-    provisioning::publish(provisioning::SetupState::Editing, {});
-
-    dispatch(app_model::Event::provisioning_phase(platform::monotonic_time(),
-                                                  app_model::ProvisioningPhase::SetupRequired));
-
-    g_setup_session = network::setup_ap::new_session();
-
-    const setup_entry::Outcome outcome = setup_entry::begin(kSetupSteps, nullptr);
-
+void start_setup_ap(std::uint32_t now_ms, const setup_entry::Origin origin) {
+    const auto outcome = setup_entry::begin(kSetupSteps, &now_ms, origin);
     if (outcome == setup_entry::Outcome::AccessPointUnavailable) {
-        // The phase stays SetupRequired. SetupFailed describes a setup flow that ran and did not
-        // succeed; there is no flow to have failed here, and claiming one would put a state in
-        // front of the user that nothing can clear.
         return;
     }
 
-    // ⬅️ THE PRIVILEGED WINDOW OPENS HERE, and it is bounded from this moment — owner rulings 2
-    // and C. Every entry, first boot or deliberate re-entry, gets its own window; nothing carries
-    // over from a previous one, exactly as nothing carries over from a previous session password.
-    //
-    // ⬅️ THE CALLER'S OBSERVATION, NOT A FRESH ONE. See monotonic_ms(): the expiry check that
-    // runs later in the same tick subtracts this from the tick's own reading, so the two must be
-    // the same observation or the interval is meaningless.
-    g_privileged.begin(now_ms);
-
-    dispatch(app_model::Event::provisioning_phase(platform::monotonic_time(),
-                                                  app_model::ProvisioningPhase::SetupActive));
+    // A deliberate recovery entry only leaves recovery once there is a usable AP.
+    if (g_store.state().recovery_mode) {
+        dispatch(app_model::Event::recovery_mode_exited(platform::monotonic_time()));
+    }
 }
 
 // A validated submission, handed over by the provisioning server on ITS task.
@@ -2073,7 +2077,8 @@ void wipe_submission(provisioning_flow::Submission& submission) {
 // Ends a transaction: publishes the phase, clears the retained credential, and lets the
 // browser see the result before anything else moves.
 void settle_transaction(const provisioning_flow::Verdict verdict,
-                        const provisioning_flow::Failure failure) {
+                        const provisioning_flow::Failure failure,
+                        const app_model::PrinterValidationFailure validation_failure = {}) {
     g_transaction_running = false;
     g_validation.reset();
     g_wifi_validated = false;
@@ -2111,7 +2116,7 @@ void settle_transaction(const provisioning_flow::Verdict verdict,
     provisioning::publish(verdict == provisioning_flow::Verdict::Validated
                               ? provisioning::SetupState::Succeeded
                               : provisioning::SetupState::Failed,
-                          provisioning_flow::log_label(failure));
+                          provisioning_flow::log_label(failure), validation_failure);
 
     if (verdict == provisioning_flow::Verdict::Validated) {
         // ⬅️ D-2'S ORDER. The phase reaches success first, the browser gets its poll during
@@ -2132,8 +2137,8 @@ void settle_transaction(const provisioning_flow::Verdict verdict,
     // serving, the form stays editable, and nothing new was persisted. The phase remains
     // SetupFailed until the user submits again rather than bouncing back to SetupActive,
     // because a failure that erased itself would leave them with no idea what happened.
-    dispatch(app_model::Event::provisioning_phase(platform::monotonic_time(),
-                                                  app_model::ProvisioningPhase::SetupFailed));
+    dispatch(app_model::Event::provisioning_phase(
+        platform::monotonic_time(), app_model::ProvisioningPhase::SetupFailed, validation_failure));
 
     // ⛔ THE PRECISE TRUTH, BECAUSE THE OLD SENTENCE WAS FALSE. It said "nothing was persisted",
     // and by this point stage_pair() has written BOTH candidate records to flash and read them back
@@ -2840,6 +2845,7 @@ void ensure_local_server() {
     server.address = network::setup_ap::address();
     server.sink = &note_submission;
     server.update_sink = &note_update_request;
+    server.display_settings_sink = &note_display_settings;
 
     if (!provisioning::start(server)) {
         diagnostics::log(diagnostics::LogLevel::Warning, diagnostics::tag::kProvisioning,
@@ -3211,8 +3217,10 @@ void apply_validate_report(const prusalink::Report& report) {
         return;
     }
 
-    settle_transaction(provisioning_flow::Verdict::Failed,
-                       provisioning_flow::failure_for_printer(report.failure_phase));
+    settle_transaction(
+        provisioning_flow::Verdict::Failed,
+        provisioning_flow::failure_for_printer(report.failure_phase, report.validation_failure),
+        report.validation_failure);
 }
 
 // The exclusivity conditions, assembled in ONE place from the store and this file's own deadline.
@@ -3706,6 +3714,78 @@ void run_factory_reset() {
     g_reset_restart_due_us = esp_timer_get_time() + kFactoryResetHoldUs;
 }
 
+struct DisplaySettingsPort {
+    [[nodiscard]] const app_model::AppState& state() const {
+        return g_store.state();
+    }
+    [[nodiscard]] storage::KeyValue& storage() const {
+        return storage::key_value();
+    }
+
+    [[nodiscard]] bool setup_open() const {
+        return network::setup_ap::running() && g_privileged.active();
+    }
+
+    [[nodiscard]] DisplaySettingsConditions conditions() const {
+        DisplaySettingsConditions live;
+        live.exclusive = exclusivity();
+        live.setup_open = setup_open();
+        live.wifi_validated = g_wifi_validated;
+        live.rollback_pending = g_rollback.held;
+        live.station_restore_due = g_station_restore_due;
+        live.submission_waiting =
+            g_submissions != nullptr && uxQueueMessagesWaiting(g_submissions) != 0;
+        live.bench_owns_panel = validation::printing_timeline_compiled() ||
+                                validation::walk_compiled() || validation::scenarios_compiled() ||
+                                validation::display_patterns_own_panel() ||
+                                validation::brightness_harness_owns_panel();
+        return live;
+    }
+
+    [[nodiscard]] bool receive(provisioning::DisplayRequest& request) const {
+        const auto requests = g_display_settings_requests.load(std::memory_order_acquire);
+        return requests != nullptr && xQueueReceive(requests, &request, 0) == pdTRUE;
+    }
+
+    void note_activity(const std::uint32_t now_ms) const {
+        g_privileged.note_activity(now_ms);
+    }
+    void dispatch(const app_model::Event& event) const {
+        ::prd::app_core::dispatch(event);
+    }
+    void publish(const provisioning::DisplaySettings& settings) const {
+        provisioning::publish_display_settings(settings);
+    }
+    void present(const app_model::Presentation& view, const std::uint32_t revision) const {
+        ui::submit(view, revision);
+    }
+    void teardown_setup() const {
+        stop_setup_ap();
+    }
+};
+
+void begin_display_settings() {
+    DisplaySettingsPort port;
+    g_display_settings_flow.begin(port, platform::monotonic_time());
+    g_display_settings_requests.store(xQueueCreate(1, sizeof(provisioning::DisplayRequest)),
+                                      std::memory_order_release);
+}
+
+void apply_queued_event(const app_model::Event& event) {
+    DisplaySettingsPort port;
+    if (!g_display_settings_flow.consume_gesture(port, event)) {
+        (void)g_store.dispatch(event);
+        note_gesture(event);
+    }
+}
+
+void display_settings_tick(const std::uint32_t now_ms) {
+    if (g_display_settings_requests.load(std::memory_order_acquire) != nullptr) {
+        DisplaySettingsPort port;
+        g_display_settings_flow.tick(port, platform::monotonic_time(), now_ms);
+    }
+}
+
 void local_interface_tick() {
     // ONE observation for the whole tick, passed to everything on this path that needs a time.
     const std::uint32_t now_ms = monotonic_ms();
@@ -3746,27 +3826,18 @@ void local_interface_tick() {
         diagnostics::log(diagnostics::LogLevel::Info, diagnostics::tag::kProvisioning,
                          "deliberate reconfiguration requested; raising a fresh setup session");
 
-        // ⬅️ AND RECOVERY IS OVER — MILESTONE 3.11 T18. The long press is ADR-0008 decision 3's
-        // physical-presence act, so from here the device is in setup, not waiting in recovery.
-        // Until this dispatch existed the only thing that cleared the condition was a reboot
-        // (reducer's BootPhase::Starting), so RecoveryMode outlived its own meaning: the scene's
-        // recovery branch returns early, and it went on drawing §8's Status Message with all three
-        // session rows cleared while a live session sat behind it — a panel telling the reader to
-        // hold the button to start setup, with the password they needed withheld.
-        //
-        // ⛔ GUARDED, BECAUSE THE ORDINARY RE-ENTRY IS THE COMMON CASE. RecoveryModeExited always
-        // reports a change, so dispatching it unconditionally would bump the store revision and
-        // re-render on every long press that had nothing to leave.
-        //
-        // The event already existed and was already reduced and tested; nothing dispatched it.
-        if (g_store.state().recovery_mode) {
-            dispatch(app_model::Event::recovery_mode_exited(platform::monotonic_time()));
-        }
-
         // ⛔ THE TICK'S OWN now_ms, WHICH IS THE WHOLE POINT. The expiry check a few lines below
         // subtracts the session's activity moment from this same value, so a session begun here
         // reads as zero milliseconds idle rather than as an underflowed 49 days.
-        start_setup_ap(now_ms);
+        start_setup_ap(now_ms, setup_entry::Origin::Deliberate);
+    }
+
+    // A retry gets to report its outcome first. A failed entry has no privileged session to expire.
+    if (g_store.state().setup_ap_failure_return_at != app_model::Timestamp{}) {
+        const auto now = platform::monotonic_time();
+        if (g_store.state().setup_ap_failure_return_due(now)) {
+            g_store.age_observation_if_due(now);
+        }
     }
 
     // The privileged window's bounds — owner rulings 1 and C of this checkpoint.
@@ -3804,7 +3875,7 @@ void local_interface_tick() {
                              (next.return_to_recovery ? "; returning to recovery" : ""));
 
         stop_setup_ap();
-        dispatch(app_model::Event::provisioning_phase(platform::monotonic_time(), next.phase));
+        dispatch(app_model::Event::setup_session_expired(platform::monotonic_time(), next.phase));
 
         // ⬅️ MILESTONE 3.11 T18, OWNER RULING. A session opened out of recovery that ends without
         // replacing the faulted record leaves the fault exactly where it was, so recovery is the

@@ -128,6 +128,10 @@ struct Presentation {
     DeviceOperation device_operation{DeviceOperation::None};
     BootPhase boot_phase{BootPhase::Starting};
     ProvisioningPhase provisioning{ProvisioningPhase::Inactive};
+    PrinterValidationFailure setup_failure{};
+    SetupReopenReason setup_reopen_reason{SetupReopenReason::None};
+    // A repeated genuine AP failure is new visible feedback even when the cause is unchanged.
+    std::uint32_t setup_ap_failure_generation{0};
 
     // R8's candidate printer configuration, projected — owner ruling D-4, 2026-08-16.
     //
@@ -302,6 +306,16 @@ struct Presentation {
     // this field and is reported rather than invented: adding Level 1 is a state-model decision,
     // and it would narrow this predicate rather than replace it.
     bool at_visual_rest{false};
+
+    // An observed but ineligible resting status. The existing arc can recede into blank
+    // without routing through Connecting or starting an Unavailable acknowledgement.
+    bool ready_withheld{false};
+
+    // Only the bounded synthetic user demo decorates this presentation.
+    bool user_demo{false};
+    bool returning_to_printer{false};
+    // This acknowledgement belongs to an exit from configured demo, not an ordinary loss.
+    bool demo_return_unavailable{false};
 
     // Firmware update progress, kept separate from `progress` because Production
     // UI §9 forbids representing it with the operational Progress Ring.

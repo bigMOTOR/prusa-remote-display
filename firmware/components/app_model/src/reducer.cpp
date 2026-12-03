@@ -87,6 +87,14 @@ void raise_device_fault(AppState& state, const DeviceFaultReason reason) {
     return DeviceOperation::None;
 }
 
+[[nodiscard]] bool can_return_to_monitoring(const AppState& state) {
+    return state.boot.phase == BootPhase::Ready &&
+           state.device_operation == DeviceOperation::None &&
+           state.configuration.status == ConfigurationStatus::Valid &&
+           state.configuration.has_wifi_credentials &&
+           state.configuration.has_printer_configuration;
+}
+
 // UIAD 001 §8: an access condition is set once positively classified and is not
 // transient (§16.2 — "Authentication errors and unsupported API errors are not
 // transient network failures"). It therefore persists through connection retries
@@ -341,6 +349,8 @@ void forget_previous_printer(AppState& state) {
     state.temperatures = TemperatureState{};
     state.current_job = PrintJob{};
     state.last_completed_job = CompletedJobSnapshot{};
+    state.display.waiting_for_ready = false;
+    state.display.observation_interrupted = false;
     state.alert = PrinterAlert{};
 
     state.last_printer_generation = 0;
@@ -392,6 +402,7 @@ void apply_configuration(AppState& state, const ConfigurationObservation& observ
         // already been written above and is deliberately NOT touched here: the new
         // configuration is the one fact this event does establish.
         forget_previous_printer(state);
+        state.demo_return = DemoReturnPhase::None;
     }
 
     // §14.1's entry condition — "no valid configuration exists" — and its
@@ -404,14 +415,21 @@ void apply_configuration(AppState& state, const ConfigurationObservation& observ
     // that separation.
     if (observation.status == ConfigurationStatus::Missing) {
         state.provisioning = ProvisioningPhase::SetupRequired;
+        state.setup_failure = {};
+        state.setup_reopen_reason = SetupReopenReason::None;
     } else if (observation.status == ConfigurationStatus::Valid) {
         state.provisioning = ProvisioningPhase::Inactive;
+        state.setup_failure = {};
+        state.setup_reopen_reason = SetupReopenReason::None;
     }
 }
 
 // --- Network and connection lifecycle --------------------------------------
 
 void apply_network(AppState& state, const NetworkObservation& observation, const Timestamp now) {
+    if (observation.phase != NetworkPhase::Connected) {
+        state.display.observation_interrupted = true;
+    }
     state.network.phase = observation.phase;
     state.network.ip_address = observation.ip_address;
     state.network.signal_known = observation.signal_known;
@@ -444,6 +462,9 @@ void apply_connection(AppState& state, const ConnectionObservation& observation,
                       const Timestamp now) {
     PrinterConnectionState& connection = state.printer_connection;
 
+    if (observation.phase != ConnectionPhase::Connected) {
+        state.display.observation_interrupted = true;
+    }
     connection.phase = observation.phase;
     connection.endpoint = observation.endpoint;
     connection.auth_method = observation.auth_method;
@@ -529,6 +550,32 @@ PrinterState write_printer(AppState& state, const PrinterSnapshotObservation& ob
     state.printer.requires_attention = observation.requires_attention;
     state.printer.observed_at = now;
     state.printer.ever_observed = true;
+    state.display.observation_interrupted = false;
+
+    // Buddy's local /api/v1/status uses IDLE, while READY is also a recognized report.
+    // Only a new accepted status observation may replace the completed outcome.
+    switch (observation.normalized) {
+    case PrinterState::Finished:
+        state.display.waiting_for_ready = true;
+        break;
+    case PrinterState::Idle:
+    case PrinterState::Ready:
+        if (!observation.is_busy && !observation.requires_attention) {
+            state.display.waiting_for_ready = false;
+        }
+        break;
+    case PrinterState::Preparing:
+    case PrinterState::Printing:
+    case PrinterState::Paused:
+    case PrinterState::Stopped:
+        state.display.waiting_for_ready = false;
+        break;
+    case PrinterState::Attention:
+    case PrinterState::Error:
+    case PrinterState::Offline:
+    case PrinterState::Unknown:
+        break;
+    }
 
     state.temperatures.nozzle_current = observation.nozzle_current;
     state.temperatures.nozzle_target = observation.nozzle_target;
@@ -1023,7 +1070,57 @@ bool apply(AppState& state, const Event& event, const Timestamp now) {
         return true;
 
     case EventType::ProvisioningPhaseObserved:
+        // Preserve an existing cause until setup opens or leaves SetupRequired.
+        if (event.provisioning.phase != ProvisioningPhase::SetupRequired) {
+            state.setup_reopen_reason = SetupReopenReason::None;
+        } else if (event.provisioning.session_expired &&
+                   (state.provisioning == ProvisioningPhase::SetupActive ||
+                    state.provisioning == ProvisioningPhase::SetupFailed ||
+                    state.provisioning == ProvisioningPhase::ValidatingConfiguration)) {
+            state.setup_reopen_reason = SetupReopenReason::SessionExpired;
+        }
         state.provisioning = event.provisioning.phase;
+        state.setup_failure = state.provisioning == ProvisioningPhase::SetupFailed
+                                  ? event.provisioning.failure
+                                  : PrinterValidationFailure{};
+        return true;
+
+    case EventType::SetupAccessPointStartFailed: {
+        // Boot and reopen already carry SetupRequired. A deliberate attempt from monitoring
+        // must publish both the phase and its known cause in one store revision.
+        const bool from_monitoring = state.provisioning == ProvisioningPhase::Inactive;
+        const bool attempted = state.provisioning == ProvisioningPhase::SetupRequired ||
+                               (event.provisioning.deliberate_entry && from_monitoring);
+        if (!attempted || state.device_operation != DeviceOperation::None) {
+            return false;
+        }
+        const bool retry = state.setup_ap_failure_return_at != Timestamp{};
+        if (event.provisioning.deliberate_entry && (from_monitoring || retry) &&
+            can_return_to_monitoring(state)) {
+            // Use the ordinary reading window for meaningful feedback. No AP session opened.
+            state.setup_ap_failure_return_at =
+                now + std::chrono::milliseconds{display_policy::Timings{}.acknowledge_ms};
+        } else {
+            state.setup_ap_failure_return_at = {};
+        }
+        state.provisioning = ProvisioningPhase::SetupRequired;
+        state.setup_failure = {};
+        state.setup_reopen_reason = SetupReopenReason::AccessPointStartFailed;
+        ++state.setup_ap_failure_generation;
+        return true;
+    }
+
+    case EventType::DemoMonitoringResumed:
+        if (state.provisioning != ProvisioningPhase::SetupActive ||
+            state.configuration.status != ConfigurationStatus::Valid) {
+            return false;
+        }
+        state.provisioning = ProvisioningPhase::Inactive;
+        state.setup_failure = {};
+        if (state.configuration.has_printer_configuration) {
+            state.demo_return = DemoReturnPhase::Waiting;
+            state.demo_return_started_at = now;
+        }
         return true;
 
     case EventType::NetworkObserved:
@@ -1093,6 +1190,10 @@ bool apply(AppState& state, const Event& event, const Timestamp now) {
 
     case EventType::DisplayBrightnessObserved:
         state.display.brightness_percent = event.brightness.brightness_percent;
+        return true;
+
+    case EventType::DisplayPreferencesObserved:
+        state.display.preferences = {event.preferences.mode, event.preferences.backlight};
         return true;
 
     case EventType::ButtonGestureObserved:
@@ -1229,7 +1330,9 @@ void update_loss_episode(AppState& state) {
 
         // The abstract structural origin, captured once. Not a value, not cached subject data —
         // only which of the axis's six positions the form was at.
-        state.loss_episode.origin = origin_form_of(state.subject);
+        state.loss_episode.origin = state.demo_return == DemoReturnPhase::Unavailable
+                                        ? LossOriginForm::NoOperationalForm
+                                        : origin_form_of(state.subject);
     }
 
     // ⛔ PRIORITY ARRIVING *DURING* THE ACKNOWLEDGEMENT RETIRES AND FORFEITS IT, and merely hiding
@@ -1280,7 +1383,51 @@ void replay_loss_acknowledgement(AppState& state) {
     begin_loss_presentation(state);
 }
 
-void derive_layers(AppState& state, const ReducerPolicy& policy, const Timestamp now) {
+void update_demo_return(AppState& state, const FreshnessPolicy& policy, const Timestamp now,
+                        const EventType event_type) {
+    if (state.demo_return == DemoReturnPhase::None) {
+        return;
+    }
+
+    const auto freshness = state.printer_connection.freshness;
+    if (resolve_presentation_layer(state) != PresentationLayer::SubjectPresentation ||
+        state.ota.phase == OtaPhase::Failed || state.ota.notice_presenting ||
+        !state.configuration.has_printer_configuration || freshness == DataFreshness::Fresh) {
+        state.demo_return = DemoReturnPhase::None;
+        return;
+    }
+
+    if (state.demo_return == DemoReturnPhase::Unavailable) {
+        return;
+    }
+
+    const auto& connection = state.printer_connection;
+    const bool first_reply_failed = !state.printer.ever_observed &&
+                                    connection.last_attempt_at >= state.demo_return_started_at &&
+                                    connection.consecutive_failures != 0;
+    const bool no_route =
+        !state.printer.ever_observed && (state.network.phase == NetworkPhase::Unavailable ||
+                                         state.network.phase == NetworkPhase::Disabled);
+    // With a cached reading, use its existing loss boundary. With no body to age, a failed
+    // first exchange can settle the return, and the same expiry policy bounds total silence.
+    // At exit and after report ingestion, the application task can settle silence. A
+    // connection/identity event from a successful report must not race its status body.
+    const bool expiry_check =
+        event_type == EventType::DemoMonitoringResumed || event_type == EventType::ConfidenceAged;
+    const bool expired =
+        freshness == DataFreshness::Expired ||
+        (!state.printer.ever_observed &&
+         classify_freshness(now - state.demo_return_started_at, policy) == DataFreshness::Expired);
+    if (first_reply_failed || no_route || (expiry_check && expired)) {
+        state.demo_return = DemoReturnPhase::Unavailable;
+        // Loss can have been forfeited under the setup/demo surface. This handover is its
+        // first opportunity to describe the printer; use the normal episode and retirement.
+        state.loss_episode = {};
+    }
+}
+
+void derive_layers(AppState& state, const ReducerPolicy& policy, const Timestamp now,
+                   const EventType event_type) {
     const DataFreshness freshness =
         state.printer.ever_observed
             ? classify_freshness(now - state.printer.observed_at, policy.freshness)
@@ -1288,11 +1435,33 @@ void derive_layers(AppState& state, const ReducerPolicy& policy, const Timestamp
 
     state.printer_connection.freshness = freshness;
     state.confidence = confidence_from(freshness, state.printer.ever_observed);
-    state.subject = subject_from_printer_state(state.subject, state.printer.normalized);
+    const auto reported = state.printer.normalized;
+    const auto ordinary_subject = subject_from_printer_state(state.subject, reported);
     state.subject_condition =
-        condition_from(state.printer.normalized, state.printer.requires_attention, state.alert);
+        condition_from(reported, state.printer.requires_attention, state.alert);
+    if (state.display.preferences.mode == DisplayMode::PrinterStatus &&
+        ordinary_subject == SubjectState::Ready) {
+        const bool locally_ready =
+            (reported == PrinterState::Idle || reported == PrinterState::Ready) &&
+            !state.printer.is_busy && state.subject_condition == SubjectCondition::None;
+        if (locally_ready) {
+            state.subject = SubjectState::Ready;
+        } else {
+            state.subject = state.display.waiting_for_ready ? SubjectState::Completed
+                                                            : SubjectState::AcquiringState;
+        }
+    } else {
+        state.subject = ordinary_subject;
+    }
     state.access_condition = access_from(state.printer_connection.phase, state.access_condition);
     state.device_operation = resolve_device_operation(state);
+
+    if (state.setup_ap_failure_return_at != Timestamp{} &&
+        (state.provisioning != ProvisioningPhase::SetupRequired ||
+         state.setup_reopen_reason != SetupReopenReason::AccessPointStartFailed ||
+         !can_return_to_monitoring(state))) {
+        state.setup_ap_failure_return_at = {};
+    }
 
     // Availability checking never takes the panel. Its one statement begins only when Ready owns
     // a lit panel, and the ordinary On -> Dimmed boundary (or any higher-priority state) retires it.
@@ -1311,8 +1480,12 @@ void derive_layers(AppState& state, const ReducerPolicy& policy, const Timestamp
     expire_dynamic_values(state, freshness);
     expire_missing_job(state, policy, now);
 
-    // After the derivations, on the confidence they settled.
-    update_loss_episode(state);
+    update_demo_return(state, policy.freshness, now, event_type);
+
+    // A return in progress owns the panel until a body or a definite loss resolves it.
+    if (state.demo_return != DemoReturnPhase::Waiting) {
+        update_loss_episode(state);
+    }
 }
 
 } // namespace
@@ -1451,7 +1624,7 @@ AppState reduce(const AppState& previous, const Event& event, const ReducerPolic
 
     // Runs whether or not the fact was applied: a rejected snapshot still leaves
     // time advanced, and confidence depends on time.
-    derive_layers(next, policy, now);
+    derive_layers(next, policy, now, event.type);
 
     // §7.1: the revision "increases after every accepted state mutation" — so a
     // duplicate observation, or one that changes nothing a consumer can see,

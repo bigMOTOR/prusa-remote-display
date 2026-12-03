@@ -114,8 +114,11 @@ inline constexpr std::array<TextId, 3> kSetupFieldLabels{
 
 // Every catalogue entry the provisioning composition can draw, so a test asserts the
 // whole set resolves rather than the two it happens to know about.
-inline constexpr std::array<TextId, 15> kProvisioningTextIds{
+inline constexpr std::array<TextId, 18> kProvisioningTextIds{
     kSetupRequiredTitle,
+    TextId::SetupReopenAction,
+    TextId::SetupNetworkStartFailed,
+    TextId::SetupSessionExpired,
     kSetupActiveTitle,
     TextId::SetupFieldNetwork,
     TextId::SetupFieldPassword,
@@ -132,8 +135,8 @@ inline constexpr std::array<TextId, 15> kProvisioningTextIds{
     kOtaValidationFailureMessage,
 };
 
-static_assert(kSetupFieldLabels.size() + 12 == kProvisioningTextIds.size(),
-              "twelve titles-or-messages plus one label per row is the whole set the scene draws");
+static_assert(kSetupFieldLabels.size() + 15 == kProvisioningTextIds.size(),
+              "fifteen titles-or-messages plus one label per row is the whole set the scene draws");
 
 // --- Factory Reset scene (Production UI §9, Milestone 3.10) -----------------
 

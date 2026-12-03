@@ -9,6 +9,7 @@
 #include "app_model/device_data.hpp"
 #include "app_model/observation.hpp"
 #include "app_model/printer_data.hpp"
+#include "app_model/printer_validation.hpp"
 #include "app_model/state_layers.hpp"
 
 // The single authoritative application state — Architecture Spec §7.1, §24.11.
@@ -125,6 +126,8 @@ struct LossEpisode {
     return next == 0U ? 1U : next;
 }
 
+enum class DemoReturnPhase : std::uint8_t { None, Waiting, Unavailable };
+
 struct AppState {
     // §7.1: increases after every accepted state mutation. Maintained by the
     // reducer; a consumer compares revisions to know whether to re-project.
@@ -157,7 +160,21 @@ struct AppState {
 
     // --- Device-owned flows (UIAD 001 §5, §9, §10) -------------------------
 
+    DemoReturnPhase demo_return{DemoReturnPhase::None};
+    Timestamp demo_return_started_at{};
     ProvisioningPhase provisioning{ProvisioningPhase::Inactive};
+    PrinterValidationFailure setup_failure{};
+    SetupReopenReason setup_reopen_reason{SetupReopenReason::None};
+    // A repeated genuine AP failure is new visible feedback even when the cause is unchanged.
+    std::uint32_t setup_ap_failure_generation{0};
+    // A failed deliberate entry from monitoring may return to it after this deadline.
+    // Zero means there is no pending return.
+    Timestamp setup_ap_failure_return_at{};
+
+    [[nodiscard]] bool setup_ap_failure_return_due(Timestamp now) const {
+        return setup_ap_failure_return_at != Timestamp{} && now >= setup_ap_failure_return_at;
+    }
+
     ModalSurface modal_surface{ModalSurface::None};
 
     // The facts. device_operation below is derived from these three by the

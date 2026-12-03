@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Mykola Fiantsev
 // SPDX-License-Identifier: GPL-3.0-only
 
+#include <chrono>
 #include <cstdint>
 
 #include <gtest/gtest.h>
 
+#include "app_model/presentation.hpp"
+#include "app_model/reducer.hpp"
 #include "reentry.hpp"
 
 // The privileged setup session's bounded idle lifetime — Milestone 3.10, owner rulings 1 and C.
@@ -38,6 +41,130 @@ TEST(ReentryTests, ASessionExpiresAfterItsIdleLifetime) {
     EXPECT_FALSE(session.expired(0));
     EXPECT_FALSE(session.expired(kIdleLifetimeMs - 1));
     EXPECT_TRUE(session.expired(kIdleLifetimeMs));
+}
+
+TEST(ReentryTests, OpenedUnconfiguredSessionExpiresWithoutASubmissionAndOffersReopen) {
+    using namespace std::chrono_literals;
+    using namespace app_model;
+    ConfigurationObservation missing;
+    missing.status = ConfigurationStatus::Missing;
+    auto state = reduce(AppState{}, Event::configuration_observed(0ms, missing));
+    PrivilegedSession session;
+    session.begin(10);
+    state = reduce(state, Event::provisioning_phase(10ms, ProvisioningPhase::SetupActive));
+    constexpr auto expiry = 10 + kIdleLifetimeMs;
+
+    ASSERT_FALSE(session.expired(expiry - 1));
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::None);
+    ASSERT_TRUE(session.expired(expiry));
+    session.end();
+    const auto fallback = after_expiry(false, ProvisioningDecision::StartSetup);
+    const auto expired_at = std::chrono::milliseconds{expiry};
+    state = reduce(state, Event::setup_session_expired(expired_at, fallback.phase));
+
+    EXPECT_EQ(state.provisioning, ProvisioningPhase::SetupRequired);
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::SessionExpired);
+    // A same-phase observation carries no new cause.
+    state = reduce(state, Event::provisioning_phase(expired_at + 1ms, fallback.phase));
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::SessionExpired);
+    state = reduce(state, Event::provisioning_phase(expired_at + 2ms, fallback.phase));
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::SessionExpired);
+    // A failed reopen replaces the previous cause. Idle ticks do not age it away.
+    const auto expired_view = project(state);
+    state = reduce(state, Event::setup_access_point_start_failed(expired_at + 3ms));
+    EXPECT_NE(expired_view, project(state));
+    state = reduce(state, Event::confidence_aged(expired_at + 20min));
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::AccessPointStartFailed);
+    state = reduce(state,
+                   Event::provisioning_phase(expired_at + 21min, ProvisioningPhase::SetupActive));
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::None);
+}
+
+TEST(ReentryTests, DirectSetupRequiredWithoutOpenSessionDoesNotOfferReopen) {
+    using namespace std::chrono_literals;
+    using namespace app_model;
+    auto state =
+        reduce(AppState{}, Event::provisioning_phase(0ms, ProvisioningPhase::SetupRequired));
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::None);
+    // Defensive replay: even an expiry event cannot invent a previously opened session.
+    state = reduce(state, Event::setup_session_expired(1ms, ProvisioningPhase::SetupRequired));
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::None);
+    state = reduce(state, Event::provisioning_phase(2ms, ProvisioningPhase::SetupActive));
+    state = reduce(state, Event::provisioning_phase(3ms, ProvisioningPhase::SetupRequired));
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::None);
+}
+
+TEST(ReentryTests, ActualAccessPointFailureOffersPhysicalRetryUntilAnAccessPointStarts) {
+    using namespace std::chrono_literals;
+    using namespace app_model;
+    ConfigurationObservation missing;
+    missing.status = ConfigurationStatus::Missing;
+    auto state = reduce(AppState{}, Event::configuration_observed(0ms, missing));
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::None);
+
+    // Cold bootstrap can fail to start the AP before the boot has reported Ready.
+    state = reduce(state, Event::boot_phase(1ms, BootPhase::StartingServices));
+    EXPECT_EQ(project(state).layer, PresentationLayer::SystemLifecycle);
+    state = reduce(state, Event::setup_access_point_start_failed(2ms));
+    EXPECT_EQ(project(state).layer, PresentationLayer::SystemLifecycle);
+    state = reduce(state, Event::boot_phase(3ms, BootPhase::Ready));
+    EXPECT_EQ(project(state).layer, PresentationLayer::RecoveryOrProvisioning);
+    EXPECT_EQ(state.provisioning, ProvisioningPhase::SetupRequired);
+    EXPECT_EQ(state.setup_failure, PrinterValidationFailure{});
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::AccessPointStartFailed);
+
+    state = reduce(state, Event::provisioning_phase(4ms, ProvisioningPhase::SetupRequired));
+    state = reduce(state, Event::setup_access_point_start_failed(4ms));
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::AccessPointStartFailed);
+    state = reduce(state, Event::provisioning_phase(5ms, ProvisioningPhase::SetupActive));
+    EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::None);
+
+    // The fact applies only to an attempt that did not open a session; not to a submit
+    // failure, unrelated inactive monitoring, or a higher-priority device recovery.
+    for (const auto phase :
+         {ProvisioningPhase::Inactive, ProvisioningPhase::SetupActive,
+          ProvisioningPhase::ValidatingConfiguration, ProvisioningPhase::SetupFailed}) {
+        const auto other = reduce(state, Event::provisioning_phase(6ms, phase));
+        EXPECT_EQ(reduce(other, Event::setup_access_point_start_failed(other.last_event_at)),
+                  other);
+    }
+    const auto waiting =
+        reduce(state, Event::provisioning_phase(8ms, ProvisioningPhase::SetupRequired));
+    const auto recovery = reduce(waiting, Event::recovery_mode_entered(9ms));
+    const auto fault =
+        reduce(waiting, Event::device_fault(9ms, DeviceFaultReason::WifiUnavailable));
+    for (const auto& higher_priority : {recovery, fault}) {
+        EXPECT_EQ(reduce(higher_priority,
+                         Event::setup_access_point_start_failed(higher_priority.last_event_at)),
+                  higher_priority);
+        EXPECT_EQ(project(higher_priority).setup_reopen_reason, SetupReopenReason::None);
+    }
+}
+
+TEST(ReentryTests, OpenedConfiguredOrRecoverySessionsDoNotOfferReopenOnExpiry) {
+    using namespace std::chrono_literals;
+    using namespace app_model;
+    for (const auto origin :
+         {ProvisioningDecision::NotRequired, ProvisioningDecision::DeferredToRecovery}) {
+        const bool configured = origin == ProvisioningDecision::NotRequired;
+        ConfigurationObservation configuration;
+        configuration.status =
+            configured ? ConfigurationStatus::Valid : ConfigurationStatus::Missing;
+        auto state = reduce(AppState{}, Event::configuration_observed(0ms, configuration));
+        state = reduce(state, Event::provisioning_phase(1ms, ProvisioningPhase::SetupActive));
+        PrivilegedSession session;
+        session.begin(1);
+        ASSERT_TRUE(session.expired(1 + kIdleLifetimeMs));
+        const auto fallback = after_expiry(configured, origin);
+        const auto expired_at = std::chrono::milliseconds{1 + kIdleLifetimeMs};
+        state = reduce(state, Event::setup_session_expired(expired_at, fallback.phase));
+        if (fallback.return_to_recovery) {
+            state = reduce(state, Event::recovery_mode_entered(expired_at));
+        }
+        EXPECT_EQ(state.provisioning, ProvisioningPhase::Inactive);
+        EXPECT_EQ(state.recovery_mode, !configured);
+        EXPECT_EQ(project(state).setup_reopen_reason, SetupReopenReason::None);
+    }
 }
 
 // ⛔ THE ONE THAT MATTERS. An abandoned browser polling for an hour touches nothing here, because

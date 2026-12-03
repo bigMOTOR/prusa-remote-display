@@ -9,6 +9,70 @@ Store::Store(const app_model::AppState& initial) : state_{initial} {}
 
 Store::Store(const app_model::ReducerPolicy& policy) : policy_{policy} {}
 
+app_model::DataFreshness Store::observation_freshness_at(const app_model::Timestamp now) const {
+    if (!state_.printer.ever_observed) {
+        return app_model::DataFreshness::Unknown;
+    }
+    return app_model::classify_freshness(now - state_.printer.observed_at, policy_.freshness);
+}
+
+void Store::age_observation_if_due(const app_model::Timestamp now) {
+    if (state_.setup_ap_failure_return_due(now)) {
+        (void)dispatch(
+            app_model::Event::provisioning_phase(now, app_model::ProvisioningPhase::Inactive));
+        return;
+    }
+
+    using app_model::DataFreshness;
+    const auto freshness = observation_freshness_at(now);
+    const bool body_boundary =
+        freshness != state_.printer_connection.freshness && state_.printer.ever_observed;
+    const bool demo_return_expired =
+        state_.demo_return == app_model::DemoReturnPhase::Waiting &&
+        (freshness == DataFreshness::Expired ||
+         (!state_.printer.ever_observed &&
+          app_model::classify_freshness(now - state_.demo_return_started_at, policy_.freshness) ==
+              DataFreshness::Expired));
+    if (now > state_.last_event_at && (body_boundary || demo_return_expired)) {
+        (void)dispatch(app_model::Event::confidence_aged(now));
+    }
+}
+
+void Store::age_observation_after_ordinary_sleep(const app_model::Timestamp now) {
+    using app_model::AccessCondition;
+    using app_model::ConnectionPhase;
+    using app_model::DataFreshness;
+    const auto freshness = observation_freshness_at(now);
+    if (freshness != DataFreshness::Stale && freshness != DataFreshness::Expired) {
+        return;
+    }
+
+    if (state_.display.preferences.mode == app_model::DisplayMode::PrinterStatus &&
+        state_.subject == app_model::SubjectState::Completed &&
+        state_.access_condition == AccessCondition::None) {
+        // Once Timer would be Off, the retained completion follows the last usable body.
+        // Transport retries and version-only replies cannot extend either age boundary.
+        age_observation_if_due(now);
+        return;
+    }
+
+    if (state_.display.observation_interrupted) {
+        const auto phase = state_.printer_connection.phase;
+        if (phase != ConnectionPhase::PrinterUnavailable &&
+            phase != ConnectionPhase::InvalidResponse && phase != ConnectionPhase::Degraded) {
+            return;
+        }
+        // Preserve the ordinary retry grace outside the retained completion.
+        const auto attempt_age = app_model::classify_freshness(
+            now - state_.printer_connection.last_attempt_at, policy_.freshness);
+        if (app_model::confidence_from(attempt_age, true) == app_model::Confidence::Current) {
+            return;
+        }
+    }
+
+    age_observation_if_due(now);
+}
+
 DispatchOutcome Store::dispatch(const app_model::Event& event) {
     DispatchOutcome outcome;
 

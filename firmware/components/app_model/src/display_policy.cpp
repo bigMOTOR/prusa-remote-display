@@ -33,8 +33,9 @@ namespace {
 bool operator==(const Situation& lhs, const Situation& rhs) {
     return lhs.operation == rhs.operation && lhs.fault == rhs.fault && lhs.boot == rhs.boot &&
            lhs.provisioning == rhs.provisioning && lhs.access == rhs.access &&
-           lhs.modal == rhs.modal && lhs.subject == rhs.subject && lhs.condition == rhs.condition &&
-           lhs.observation == rhs.observation;
+           lhs.returning_from_demo == rhs.returning_from_demo && lhs.modal == rhs.modal &&
+           lhs.subject == rhs.subject && lhs.condition == rhs.condition &&
+           lhs.observation == rhs.observation && lhs.display_mode == rhs.display_mode;
 }
 
 bool operator!=(const Situation& lhs, const Situation& rhs) {
@@ -48,11 +49,13 @@ Situation situation_of(const AppState& state) {
     situation.fault = state.device_fault;
     situation.boot = state.boot.phase;
     situation.provisioning = state.provisioning;
+    situation.returning_from_demo = state.demo_return == DemoReturnPhase::Waiting;
     situation.access = state.access_condition;
     situation.modal = state.modal_surface;
     situation.subject = state.subject;
     situation.condition = state.subject_condition;
     situation.observation = observation_of(state.confidence);
+    situation.display_mode = state.display.preferences.mode;
 
     return situation;
 }
@@ -76,7 +79,8 @@ bool holds_awake(const AppState& state) {
 
     // §12.3: setup and recovery are user-owned. A setup access point whose panel went dark would
     // hide the network name and password the user is trying to type.
-    if (state.provisioning != ProvisioningPhase::Inactive) {
+    if (state.provisioning != ProvisioningPhase::Inactive ||
+        state.demo_return == DemoReturnPhase::Waiting) {
         return true;
     }
 
@@ -92,7 +96,8 @@ bool holds_awake(const AppState& state) {
     }
 
     // §7.10's condition layer: Attention and Error attach to the subject and stay until resolved.
-    if (state.subject_condition != SubjectCondition::None) {
+    if (state.subject_condition != SubjectCondition::None &&
+        state.demo_return != DemoReturnPhase::Unavailable) {
         return true;
     }
 
@@ -165,6 +170,23 @@ Step next_step(const DisplayPower power, const std::uint32_t since_activity_ms,
     }
 
     return Step::Hold;
+}
+
+Step next_step_for(const AppState& state, const std::uint32_t since_activity_ms,
+                   const bool held_awake, const Timings& ordinary) {
+    const auto power = state.display.power;
+    // A failed attempt revokes the optional hold. Fresh/Aging retry grace and the ordinary
+    // loss presentation still use the reducer's unchanged observation clock.
+    if (state.display.preferences.mode == DisplayMode::PrinterStatus &&
+        ((state.subject == SubjectState::Ready && state.confidence == Confidence::Current &&
+          !state.display.observation_interrupted) ||
+         (state.subject == SubjectState::Completed && state.confidence != Confidence::Unavailable &&
+          power == DisplayPower::Dimmed))) {
+        return Step::Hold;
+    }
+
+    return next_step(power, since_activity_ms, held_awake,
+                     recession_timings_for(state.subject, state.confidence, ordinary));
 }
 
 std::string_view log_label(const Tier tier) {

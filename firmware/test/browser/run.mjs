@@ -21,6 +21,8 @@ import {
   start,
   submissions,
   updateSubmissions,
+  diagnosticSubmissions,
+  displaySubmissions,
   awaitResult,
   polls,
 } from "./serve.mjs";
@@ -72,7 +74,21 @@ const accepted = (stage, extra = {}) => ({ accepted: true, stage, ...extra });
 // Per scenario: what /api/status returns over successive polls, what /api/setup answers, and
 // optionally the status script to switch to once a stage is accepted.
 const SCENARIOS = [
-  ...["printer-unreachable", "printer-unauthorized", "printer-unsupported", "printer-unusable-response"].map((reason) => ({
+  {
+    name: "display-settings-and-demo",
+    widths: [320, 393],
+    statuses: ["editing"],
+    setup: {},
+    display: { canAdjustDisplay: true, canShowDemo: true, displaySettingsRevision: "0",
+               displayMode: "0", backlight: "1" },
+    expectDisplayPosts: ["[1,2]", '"demo"'],
+    expectPosts: 0,
+    shot: true,
+  },
+  ...[
+    "printer-unreachable", "printer-unauthorized", "printer-unsupported",
+    "printer-unusable-response", "printer-server-error",
+  ].map((reason) => ({
     name: reason,
     reason,
     statuses: ["editing"],
@@ -81,6 +97,38 @@ const SCENARIOS = [
     expectPosts: 3,
     shot: true,
   })),
+  {
+    name: "printer-incomplete-response",
+    statuses: ["editing"],
+    setup: { wifi: accepted("wifi"), printer: accepted("printer") },
+    after: {
+      wifi: ["validating", "wifi-validated"],
+      printer: ["validating", {
+        setupState: "failed", setupReason: "printer-unusable-response", printerResponseIncomplete: true,
+      }],
+    },
+    expectPosts: 3,
+  },
+  {
+    name: "diagnostic-report-retry",
+    widths: [320, 393],
+    statuses: ["editing"],
+    setup: { wifi: accepted("wifi"), printer: accepted("printer") },
+    after: {
+      wifi: ["validating", "wifi-validated"],
+      printer: [
+        ["validating", { setupState: "failed", setupReason: "printer-unusable-response",
+          printerResponseIncomplete: true, diagnosticReportId: "7" }],
+        ["validating", { setupState: "failed", setupReason: "printer-unauthorized", diagnosticReportId: "8" }],
+      ],
+    },
+    reports: {
+      "7": "Prusa Remote Display setup diagnostic\nFirmware: 1.2.0\nStage: PrusaLink status check\nSummary: PrusaLink returned HTTP headers.\nHTTP status: 200\nResponse body: The connection failed while reading it.\nNext step: Recheck Wi-Fi in the setup page, then retry the printer check.",
+      "8": "Prusa Remote Display setup diagnostic\nFirmware: 1.2.0\nStage: PrusaLink version check\nSummary: PrusaLink denied access.\nHTTP status: 403\nResponse body: The connection failed while reading it.",
+    },
+    expectPosts: 4,
+    expectReportIds: ["7", "7", "8"],
+  },
   { name: "wifi-initial", statuses: ["editing"], setup: {} },
   {
     name: "wifi-empty",
@@ -109,6 +157,7 @@ const SCENARIOS = [
   },
   {
     name: "wifi-retry",
+    widths: [320, 393],
     statuses: ["editing"],
     setup: { wifi: accepted("wifi") },
     // Attempt 1 fails; the user edits and resubmits; attempt 2 succeeds with nothing else
@@ -190,9 +239,28 @@ const SCENARIOS = [
   },
   {
     name: "printer-all-valid",
+    widths: [320, 393],
     statuses: ["editing"],
     setup: { wifi: accepted("wifi"), printer: accepted("printer") },
     after: { wifi: ["validating", "wifi-validated"], printer: ["succeeded"] },
+    display: { canAdjustDisplay: true, canShowDemo: true, displaySettingsRevision: "0",
+               displayMode: "0", backlight: "1" },
+    expectPosts: 2,
+    expectUpdatePosts: 0,
+  },
+  {
+    // A reload during the AP's shutdown grace still sees the result. Independently published
+    // capabilities must not show actions again while the saved session is closing.
+    name: "setup-already-saved",
+    widths: [320, 393],
+    statuses: ["succeeded"],
+    setup: {},
+    display: { canAdjustDisplay: true, canShowDemo: true, displaySettingsRevision: "0",
+               displayMode: "0", backlight: "1" },
+    canInstall: true,
+    updateVersion: "0.2.0",
+    expectPosts: 0,
+    expectUpdatePosts: 0,
   },
   {
     name: "summary-success-then-error",
@@ -733,7 +801,10 @@ async function main() {
   let failed = 0;
   const shots = [];
 
-  for (const scenario of SCENARIOS) {
+  const cases = SCENARIOS.flatMap((scenario) => (scenario.widths ?? [375]).map((width) => ({
+    ...scenario, width,
+  })));
+  for (const scenario of cases) {
     arm(scenario);
     const profile = await mkdtemp(join(tmpdir(), "prd-chrome-"));
     const chrome = spawnChrome(`http://127.0.0.1:${PORT}/`, profile);
@@ -742,8 +813,18 @@ async function main() {
     await discard(profile);
 
     const posts = submissions();
+    const displayPosts = displaySubmissions();
     const updatePosts = updateSubmissions();
+    const reportPosts = diagnosticSubmissions();
     const problems = [...result.failures];
+
+    const displayBodies = scenario.expectDisplayPosts ?? [];
+    if (JSON.stringify(displayPosts.map((post) => post.raw)) !== JSON.stringify(displayBodies)) {
+      problems.push("display action body differs from the expected command");
+    }
+    if (displayPosts.some((post) => post.headers["x-prd-setup-token"] !== "harness-token")) {
+      problems.push("display action did not use the setup token");
+    }
 
     if (scenario.expectPosts !== undefined && posts.length !== scenario.expectPosts) {
       problems.push(
@@ -768,6 +849,19 @@ async function main() {
       }
       if (post.headers["x-prd-setup-token"] !== "harness-token") {
         problems.push(`update CSRF token: got ${JSON.stringify(post.headers["x-prd-setup-token"])}`);
+      }
+    }
+
+    const expectedReports = scenario.expectReportIds ?? [];
+    if (reportPosts.length !== expectedReports.length) {
+      problems.push(`diagnostic request count: expected ${expectedReports.length}, got ${reportPosts.length}`);
+    }
+    for (const [index, post] of reportPosts.entries()) {
+      if (!post.parsed || Object.keys(post.parsed).length !== 2 ||
+          post.parsed.stage !== "diagnostic-report" ||
+          post.parsed.reportId !== expectedReports[index] ||
+          post.headers["x-prd-setup-token"] !== "harness-token") {
+        problems.push(`diagnostic request ${index + 1} did not use only its current report ID and session token`);
       }
     }
 
@@ -797,7 +891,7 @@ async function main() {
 
     if (problems.length) {
       failed += 1;
-      console.log(`FAIL  ${scenario.name}`);
+      console.log(`FAIL  ${scenario.name}  [${scenario.width}px]`);
       for (const problem of problems) console.log(`        ${problem}`);
     } else {
       console.log(
@@ -840,7 +934,7 @@ async function main() {
   server.close();
 
   console.log("");
-  console.log(`scenarios: ${SCENARIOS.length}   failed: ${failed}`);
+  console.log(`scenarios: ${cases.length}   failed: ${failed}`);
   console.log(`screenshots: ${shots.length} in ${SHOTS}   teardown: ${captureMs}ms total`);
   process.exit(failed === 0 ? 0 : 1);
 }

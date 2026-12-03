@@ -62,8 +62,8 @@ class OperationalScene {
 
     // Called by the real controller loop after panel visibility is known.
     [[nodiscard]] bool step(bool panel_visible, std::uint32_t now);
-    void resume_from_form(FormPosition form) {
-        motion_.resume_from_form(form);
+    void resume_from_form(FormPosition form, ResumeLayout layout = ResumeLayout::Neutral) {
+        motion_.resume_from_form(form, layout);
     }
     void resume_from_blank() {
         blank_entry_ = true;

@@ -8,7 +8,12 @@
 
 #include "controller.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <string>
+
+#include "components/demo_marker.hpp"
 
 #include "diagnostics/log.hpp"
 #include "diagnostics/tags.hpp"
@@ -29,6 +34,10 @@ namespace {
 constexpr std::string_view kTag = diagnostics::tag::kUi;
 
 lv_obj_t* g_screen = nullptr;
+
+constexpr lv_area_t kDemoMarkerArea{demo_marker::kLeft, demo_marker::kTop,
+                                    demo_marker::kLeft + demo_marker::kWidth - 1,
+                                    demo_marker::kTop + demo_marker::kHeight - 1};
 
 // One scene for the whole operational family — see operational_scene.hpp.
 scene::OperationalScene g_operational{};
@@ -82,6 +91,25 @@ bool g_ack_running = false;
 bool g_panel_visible = false;
 app_model::LossOriginForm g_ack_origin = app_model::LossOriginForm::Ready;
 std::optional<scene::FormPosition> g_ack_start{};
+bool g_ack_show_copy_immediately = false;
+bool g_ack_is_demo_return = false;
+
+bool paint_loss_phase(const std::uint32_t elapsed) {
+    auto phase = g_ack_start ? scene::phase_from_position(g_ack_origin, *g_ack_start, elapsed)
+                             : scene::phase_at(g_ack_origin, elapsed);
+    if (g_ack_is_demo_return) {
+        const auto first_visible = theme::opacity(theme::Opacity::High);
+        const auto full = theme::opacity(theme::Opacity::Full);
+        const auto level = first_visible + ((full - first_visible) * phase.copy_alpha / full);
+        g_access.paint_demo_unavailable(level);
+        return phase.settled;
+    }
+    if (g_ack_show_copy_immediately) {
+        phase.copy_alpha = theme::opacity(theme::Opacity::Full);
+    }
+    g_observation_lost.apply(phase);
+    return phase.settled;
+}
 
 // THE OUTGOING TAIL — Candidate D's accepted retirement, and renderer-owned residue only.
 //
@@ -96,10 +124,6 @@ std::optional<scene::FormPosition> g_ack_start{};
 std::uint32_t g_ack_tail_started_ms = 0;
 bool g_ack_tailing = false;
 
-// Draws the entry's very first frame — used while the clock is armed but the panel is not yet
-// visible, so that the composition already on the panel IS frame zero when the light arrives.
-void draw_first_entry_frame();
-
 // Clears the composition and every piece of its bookkeeping. The one place the overlay goes away.
 void hide_acknowledgement() {
     g_ack_generation = 0;
@@ -107,12 +131,10 @@ void hide_acknowledgement() {
     g_ack_tailing = false;
     g_entry.clear();
     g_ack_start.reset();
+    g_ack_show_copy_immediately = false;
+    g_ack_is_demo_return = false;
     g_observation_lost.hide();
-}
-
-void draw_first_entry_frame() {
-    g_observation_lost.apply(g_ack_start ? scene::phase_from_position(g_ack_origin, *g_ack_start, 0)
-                                         : scene::phase_at(g_ack_origin, 0));
+    g_access.hide_demo_unavailable();
 }
 
 app_model::Presentation g_applied{};
@@ -249,6 +271,43 @@ bool build(lv_display_t* const display_handle) {
     return true;
 }
 
+void paint_demo_marker(const lv_area_t& area, std::uint8_t* const pixels) {
+    if (!g_has_applied || !g_applied.user_demo) {
+        return;
+    }
+
+    const lv_area_t visible{
+        std::max(area.x1, kDemoMarkerArea.x1), std::max(area.y1, kDemoMarkerArea.y1),
+        std::min(area.x2, kDemoMarkerArea.x2), std::min(area.y2, kDemoMarkerArea.y2)};
+    if (visible.x1 > visible.x2 || visible.y1 > visible.y2) {
+        return;
+    }
+
+    const auto foreground = theme::colour(theme::Colour::Primary);
+    const auto background = theme::colour(theme::Colour::Background);
+    const std::array<std::uint16_t, demo_marker::kMaxAlpha + 1> colours{
+        0, lv_color_to_u16(lv_color_mix(foreground, background, 85)),
+        lv_color_to_u16(lv_color_mix(foreground, background, 170)), lv_color_to_u16(foreground)};
+    const auto stride = lv_area_get_width(&area);
+    auto* const band = reinterpret_cast<std::uint16_t*>(pixels);
+
+    for (auto y = visible.y1; y <= visible.y2; ++y) {
+        for (auto x = visible.x1; x <= visible.x2; ++x) {
+            const auto pixel =
+                (y - demo_marker::kTop) * demo_marker::kWidth + x - demo_marker::kLeft;
+            const auto packed =
+                demo_marker::kInk[static_cast<std::size_t>(pixel / demo_marker::kPixelsPerByte)];
+            const auto shift =
+                (demo_marker::kPixelsPerByte - 1 - pixel % demo_marker::kPixelsPerByte) *
+                demo_marker::kAlphaBits;
+            const auto alpha = static_cast<std::size_t>((packed >> shift) & demo_marker::kMaxAlpha);
+            if (alpha != 0U) {
+                band[(y - area.y1) * stride + x - area.x1] = colours[alpha];
+            }
+        }
+    }
+}
+
 void apply(const app_model::Presentation& presentation) {
     if (g_screen == nullptr) {
         return;
@@ -262,6 +321,12 @@ void apply(const app_model::Presentation& presentation) {
     if (g_has_applied && presentation == g_applied) {
         ++g_report.redundant;
         return;
+    }
+
+    const bool marker_was_visible = g_has_applied && g_applied.user_demo;
+    if (marker_was_visible != presentation.user_demo) {
+        // Ready can be the same composition on both sides of the handover.
+        (void)lv_obj_invalidate_area(g_screen, &kDemoMarkerArea);
     }
 
     const PresentationDelta delta = diff(g_applied, presentation, !g_has_applied);
@@ -287,7 +352,24 @@ void apply(const app_model::Presentation& presentation) {
     if (selected == Scene::Operational) {
         ++g_report.operational;
         annotate(nullptr);
-        if (g_observation_lost.visible()) {
+        const bool current_printing =
+            presentation.subject == app_model::SubjectState::Printing &&
+            presentation.subject_condition == app_model::SubjectCondition::None &&
+            presentation.confidence == app_model::Confidence::Current;
+        const bool current_progress = current_printing && presentation.progress.known;
+        if (g_applied.returning_to_printer ||
+            (marker_was_visible && !presentation.user_demo && current_progress)) {
+            // Start with the live reading stack and a moving neutral form. The absence copy
+            // needs its separate settled rows so it clears the rising arc.
+            auto layout = scene::ResumeLayout::Neutral;
+            if (current_progress) {
+                layout = scene::ResumeLayout::PrintingWithProgress;
+            } else if (current_printing && !presentation.remaining.known) {
+                layout = scene::ResumeLayout::PrintingWithoutReadings;
+            }
+            g_operational.resume_from_form(
+                {scene::kEnergyReady, 0, theme::opacity(theme::Opacity::Full)}, layout);
+        } else if (g_observation_lost.visible()) {
             const auto& painted = g_observation_lost.painted_phase();
             g_operational.resume_from_form(
                 {painted.energy, painted.offset_y, painted.form_opacity});
@@ -313,7 +395,7 @@ void apply(const app_model::Presentation& presentation) {
     } else if (selected == Scene::Provisioning) {
         ++g_report.provisioning;
         annotate(nullptr);
-        g_provisioning.apply(presentation);
+        g_provisioning.apply(presentation, entering_readable_setup(presentation));
     } else if (selected == Scene::FactoryReset) {
         ++g_report.factory_reset;
         annotate(nullptr);
@@ -327,7 +409,11 @@ void apply(const app_model::Presentation& presentation) {
         // implementation, and it should be visible in the log rather than inferred
         // from a blank panel — and, in the validation profile, on the panel too.
         ++g_report.unimplemented;
-        annotate(&presentation);
+        const bool show_demo_loss =
+            presentation.demo_return_unavailable ||
+            (g_ack_is_demo_return && !presentation.observation_lost_acknowledgement &&
+             presentation.observation_lost && presentation.observation_lost_eligible);
+        annotate(show_demo_loss ? nullptr : &presentation);
     }
 
     // The transient acknowledgement, applied AFTER the scene so it is the last word on what is
@@ -354,6 +440,15 @@ void apply(const app_model::Presentation& presentation) {
                               ? std::nullopt
                               : departing_form;
             g_ack_running = true;
+            g_ack_show_copy_immediately =
+                g_has_applied && (g_applied.user_demo || g_applied.returning_to_printer);
+
+            g_ack_is_demo_return = presentation.demo_return_unavailable;
+            if (g_ack_is_demo_return) {
+                g_observation_lost.hide();
+            } else {
+                g_access.hide_demo_unavailable();
+            }
 
             // ⛔ ARMED, NOT STARTED. The model may have published this while the panel is still
             // dark; stamping a start here is what would let the whole entry run behind a backlight
@@ -399,6 +494,26 @@ void apply(const app_model::Presentation& presentation) {
 
 void note_panel_visible(const bool visible) {
     g_panel_visible = visible;
+}
+
+bool entering_readable_setup(const app_model::Presentation& presentation) {
+    using namespace app_model;
+    if (!g_has_applied || presentation.provisioning != ProvisioningPhase::SetupActive ||
+        select(presentation) != Scene::Provisioning ||
+        presentation.device_fault != DeviceFaultReason::None ||
+        presentation.device_operation == DeviceOperation::RecoveryMode ||
+        presentation.update_notice || presentation.ota_phase == OtaPhase::Failed) {
+        return false;
+    }
+    // A cold start has no preceding monitoring view, demo marker or reopen cue. Its
+    // regular offer, as well as detours away from an active offer, keeps its entry.
+    const bool opening_from_monitoring =
+        g_applied.provisioning == ProvisioningPhase::Inactive &&
+        (g_applied.layer == PresentationLayer::SubjectPresentation ||
+         g_applied.layer == PresentationLayer::AccessCondition);
+    return opening_from_monitoring || g_applied.user_demo ||
+           g_applied.setup_reopen_reason != SetupReopenReason::None ||
+           g_applied.device_operation == DeviceOperation::RecoveryMode;
 }
 
 void set_setup_session(const SetupSession& session) {
@@ -451,24 +566,20 @@ bool step_acknowledgement() {
     // the first frame of the motion. Returning true keeps the loop at its ramp cadence, so the
     // brightness this iteration applied is noticed within a frame rather than at the idle wait.
     if (!g_entry.advance(g_panel_visible, lv_tick_get())) {
-        draw_first_entry_frame();
+        (void)paint_loss_phase(0);
         return true;
     }
 
     // lv_tick_elaps() rather than a subtraction: LVGL's tick is a 32-bit millisecond counter that
     // wraps after ~49 days, and this is the function that accounts for the wrap.
     const auto elapsed = lv_tick_elaps(g_entry.start_ms);
-    const scene::UnavailablePhase phase =
-        g_ack_start ? scene::phase_from_position(g_ack_origin, *g_ack_start, elapsed)
-                    : scene::phase_at(g_ack_origin, elapsed);
-
-    g_observation_lost.apply(phase);
+    const bool settled = paint_loss_phase(elapsed);
 
     // ⛔ SETTLED MEANS THE TICK STOPS, and this return value is the whole reason the law reports it.
     // The composition stays on the panel — the acknowledgement is not over — but nothing about it
     // will change again without a new generation, so the loop returns to its ordinary wait. There
     // is no pulse, no loop and no ambient animation to keep alive (UIAD 001 §3, §9).
-    if (phase.settled) {
+    if (settled) {
         g_ack_running = false;
         return scene_running;
     }
@@ -484,7 +595,7 @@ Report report() {
     //
     // Still no LVGL call: visible() is a plain retained bool, which is what keeps this read-back
     // usable from outside the render task.
-    g_report.observation_lost_acknowledged = g_observation_lost.visible();
+    g_report.observation_lost_acknowledged = g_ack_is_demo_return || g_observation_lost.visible();
 
     return g_report;
 }
