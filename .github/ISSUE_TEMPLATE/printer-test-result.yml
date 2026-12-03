@@ -1,0 +1,82 @@
+# SPDX-FileCopyrightText: 2026 Mykola Fiantsev
+# SPDX-License-Identifier: GPL-3.0-only
+
+name: Printer test result
+description: Share what your Prusa Remote Display showed during a printer test.
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Thanks for testing! If you couldn't try a step, note that in its answer.
+        Leave Wi-Fi passwords, PrusaLink credentials, IP addresses, and other
+        private details out of this public issue and any photos.
+  - type: dropdown
+    id: printer-model
+    attributes:
+      label: Printer model
+      options:
+        - MK4S
+        - CORE One L
+        - XL
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: printer-firmware
+    attributes:
+      label: Printer firmware version
+      description: Enter the version shown on your printer. If you can't check, write "not sure".
+    validations:
+      required: true
+  - type: input
+    id: display-firmware
+    attributes:
+      label: Display firmware version
+      description: Look for Firmware on the display's setup page. If you can't check, write "not sure".
+    validations:
+      required: true
+  - type: textarea
+    id: ready
+    attributes:
+      label: Ready
+      description: What did the display show when the printer was ready to print?
+    validations:
+      required: true
+  - type: textarea
+    id: printing
+    attributes:
+      label: Printing
+      description: What did the display show while the printer was printing?
+    validations:
+      required: true
+  - type: textarea
+    id: completed
+    attributes:
+      label: Completed
+      description: What did the display show when the print finished?
+    validations:
+      required: true
+  - type: textarea
+    id: router-outage
+    attributes:
+      label: Two-minute router outage and reconnection
+      description: >-
+        What did the display show during the two-minute router outage? What did
+        it show after the router came back, and did it reconnect on its own?
+    validations:
+      required: true
+  - type: textarea
+    id: photo
+    attributes:
+      label: Photo (optional)
+      description: >-
+        You can attach a photo of the display next to the printer screen. Crop
+        or cover any credentials, IP addresses, or other private details first.
+  - type: checkboxes
+    id: reimbursement
+    attributes:
+      label: Board reimbursement (optional)
+      description: Keep receipts out of this public issue. I'll ask for them separately.
+      options:
+        - label: I'd like the board reimbursed
+          required: false
