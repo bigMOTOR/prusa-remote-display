@@ -77,6 +77,54 @@ TEST(ProjectionAgeTests, DegradedNeverInventsMissingProgress) {
     EXPECT_FALSE(project(state).progress.known);
 }
 
+TEST(ProjectionCompletionTests, ExplicitCompletionWithoutJobOmitsRetainedPartialProgress) {
+    StatusObservation observation;
+    observation.printer = printer_snapshot(PrinterState::Printing, 2);
+    observation.job.reported = true;
+    observation.job.progress = ProgressValue{true, 81};
+    auto state = reduce(printing_device(), Event::printer_status(at_ms(1000), observation));
+    ASSERT_EQ(project(state).progress, (ProgressValue{true, 81}));
+
+    observation.printer = printer_snapshot(PrinterState::Finished, 3);
+    observation.job = {};
+    for (const auto phase : {ConnectionPhase::Connected, ConnectionPhase::PrinterUnavailable}) {
+        auto next = with_connection(state, phase, at_ms(1500));
+        next = with_connection(next, ConnectionPhase::Connected, at_ms(1750));
+        next = reduce(next, Event::printer_status(at_ms(2000), observation));
+        const auto completed = project(next);
+        EXPECT_EQ(completed.subject, SubjectState::Completed);
+        EXPECT_EQ(completed.confidence, Confidence::Current);
+        EXPECT_FALSE(completed.progress.known);
+        EXPECT_TRUE(completed.show_operational_form);
+        EXPECT_TRUE(completed.job_record_supplied);
+        EXPECT_TRUE(next.current_job.reported_missing);
+        EXPECT_EQ(next.current_job.progress, (ProgressValue{true, 81}));
+
+        const auto aged = project(reduce(next, Event::confidence_aged(at_ms(22000))));
+        EXPECT_EQ(aged.subject, SubjectState::Completed);
+        EXPECT_EQ(aged.confidence, Confidence::Degraded);
+        EXPECT_TRUE(aged.stale_indicator);
+        EXPECT_FALSE(aged.progress.known);
+    }
+}
+
+TEST(ProjectionCompletionTests, ExplicitPartialAndInvalidPercentagesDoNotBecomeOneHundred) {
+    constexpr std::uint8_t percentages[] = {0, 81, 99, 100, 101};
+    for (const auto percent : percentages) {
+        StatusObservation observation;
+        observation.printer = printer_snapshot(PrinterState::Finished, 2);
+        observation.job.reported = true;
+        observation.job.progress = ProgressValue{true, percent};
+        const auto state =
+            reduce(printing_device(), Event::printer_status(at_ms(1000), observation));
+        const auto completed = project(state);
+        ASSERT_EQ(completed.subject, SubjectState::Completed);
+        EXPECT_EQ(state.current_job.progress, (ProgressValue{true, percent}));
+        EXPECT_EQ(completed.progress,
+                  percent == 100 ? (ProgressValue{true, 100}) : ProgressValue{});
+    }
+}
+
 // A printing device with a modal surface open, provisioning required, and a
 // recovery condition — every lower layer simultaneously live, so a test can assert
 // which one wins rather than which one happens to be the only candidate.
@@ -428,12 +476,15 @@ TEST(PresentationConfidenceTests, TheRecordAndLastObservedProgressSurviveDegrade
 
 TEST(PresentationConfidenceTests, ATerminalJobsRecordSurvivesReducedConfidence) {
     // §7's worked example, and the one asymmetry in the table: "A terminal job's layer count is
-    // still true — it is the count the machine reached — and is therefore present." A finished
-    // job's figures cannot move, so losing contact does not make them false.
+    // still true — it is the count the machine reached — and is therefore present." Losing
+    // contact does not hide a genuine 100% in Completed or the partial progress in Stopped.
     const PrinterState terminal[] = {PrinterState::Finished, PrinterState::Stopped};
 
     for (const auto reported : terminal) {
         AppState state = printing_device(at_ms(0));
+        if (reported == PrinterState::Finished) {
+            state.current_job.progress = ProgressValue{true, 100};
+        }
         state = with_printer_state(state, reported, at_ms(1000), 2);
         state = reduce(state, Event::confidence_aged(at_ms(31000)));
 

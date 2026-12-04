@@ -121,10 +121,8 @@ OperationalContent resolve(const app_model::Presentation& presentation) {
         // above the outcome, so a reader met "100 %" and had to look below it to learn what had
         // happened.
         //
-        // THE RECORD IS NOT REMOVED, ONLY MOVED. §9 keeps Completed's components identical to
-        // Printing, and §3.2 requires the record to survive as the numeric value wherever the
-        // form cannot host it — which at Completed's energy it cannot, because the shape is
-        // open. Nothing is hidden and nothing is resized; the two rows exchange places.
+        // The rows exchange places when the projection supplies a genuine 100%. When it
+        // withholds an inconsistent partial figure, the Completed outcome stands on its own.
         content.show_progress = presentation.progress.known;
         content.record_row = presentation.job_record_supplied;
         content.arrangement = Arrangement::Outcome;

@@ -184,9 +184,15 @@ void resolve_job_content(Presentation& view, const AppState& state, const bool t
         view.job_name_known = true;
     }
 
+    // A partial figure next to an explicit Completed looks like an unfinished print.
+    // Keep the job record intact (including cached or explicit partial progress), but
+    // only present a genuine 100% with that outcome. Aging or holding the acknowledged
+    // outcome must not make the omitted figure reappear.
+    if (view.subject != SubjectState::Completed || job.progress.percent == kMaxProgressPercent) {
+        view.progress = job.progress;
+    }
     // §7.8: clamped "only for display", which is here. The state keeps what the
     // printer actually said and the discrepancy is already counted.
-    view.progress = job.progress;
     if (view.progress.known) {
         view.progress.percent = std::min(view.progress.percent, kMaxProgressPercent);
     }
