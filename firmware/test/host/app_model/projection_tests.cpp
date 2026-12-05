@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <set>
 #include <vector>
@@ -75,6 +76,53 @@ TEST(ProjectionAgeTests, DegradedNeverInventsMissingProgress) {
     state = reduce(state, Event::confidence_aged(at_ms(31000)));
     EXPECT_TRUE(project(state).stale_indicator);
     EXPECT_FALSE(project(state).progress.known);
+}
+
+TEST(ProjectionCompletionTests, ExplicitCompletionWithoutJobRetainsTheObservedRecord) {
+    StatusObservation observation;
+    observation.printer = printer_snapshot(PrinterState::Printing, 2);
+    observation.job.reported = true;
+    observation.job.progress = ProgressValue{true, 81};
+    auto state = reduce(printing_device(), Event::printer_status(at_ms(1000), observation));
+    ASSERT_EQ(project(state).progress, (ProgressValue{true, 81}));
+
+    observation.printer = printer_snapshot(PrinterState::Finished, 3);
+    observation.job = {};
+    for (const auto phase : {ConnectionPhase::Connected, ConnectionPhase::PrinterUnavailable}) {
+        auto next = with_connection(state, phase, at_ms(1500));
+        next = with_connection(next, ConnectionPhase::Connected, at_ms(1750));
+        next = reduce(next, Event::printer_status(at_ms(2000), observation));
+        const auto completed = project(next);
+        EXPECT_EQ(completed.subject, SubjectState::Completed);
+        EXPECT_EQ(completed.confidence, Confidence::Current);
+        EXPECT_EQ(completed.progress, (ProgressValue{true, 81}));
+        EXPECT_TRUE(completed.show_operational_form);
+        EXPECT_TRUE(completed.job_record_supplied);
+        EXPECT_TRUE(next.current_job.reported_missing);
+        EXPECT_EQ(next.current_job.progress, (ProgressValue{true, 81}));
+
+        const auto aged = project(reduce(next, Event::confidence_aged(at_ms(22000))));
+        EXPECT_EQ(aged.subject, SubjectState::Completed);
+        EXPECT_EQ(aged.confidence, Confidence::Degraded);
+        EXPECT_TRUE(aged.stale_indicator);
+        EXPECT_EQ(aged.progress, completed.progress);
+    }
+}
+
+TEST(ProjectionCompletionTests, ExplicitCompletionKeepsTheSameProgressProjectionRules) {
+    constexpr std::uint8_t percentages[] = {0, 81, 99, 100, 101};
+    for (const auto percent : percentages) {
+        StatusObservation observation;
+        observation.printer = printer_snapshot(PrinterState::Finished, 2);
+        observation.job.reported = true;
+        observation.job.progress = ProgressValue{true, percent};
+        const auto state =
+            reduce(printing_device(), Event::printer_status(at_ms(1000), observation));
+        const auto completed = project(state);
+        ASSERT_EQ(completed.subject, SubjectState::Completed);
+        EXPECT_EQ(state.current_job.progress, (ProgressValue{true, percent}));
+        EXPECT_EQ(completed.progress, (ProgressValue{true, std::min<std::uint8_t>(percent, 100)}));
+    }
 }
 
 // A printing device with a modal surface open, provisioning required, and a

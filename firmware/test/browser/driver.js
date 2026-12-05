@@ -258,6 +258,7 @@
       var card = byId("diagnostic");
       var report = byId("diagnosticReport");
       var open = byId("diagnosticOpen");
+      var copy = byId("diagnosticCopy");
       var note = byId("diagnosticNote");
       var feedback = byId("setupFeedback");
       var action = byId("setupFeedbackAction");
@@ -283,6 +284,7 @@
         check("contents remain hidden before opening", report.hidden, true);
         check("contents remain empty before opening", report.value, "");
         check("note remains hidden before opening", note.hidden, true);
+        check("copy remains hidden before opening", copy.hidden, true);
       }
 
       function checkAppearance(label, element) {
@@ -296,6 +298,9 @@
         check("manual report visible", report.hidden, false);
         checkAppearance("report opening", panel);
         check("report is read-only", report.readOnly, true);
+        check("copy action is visible", copy.hidden, false);
+        check("copy action label", copy.textContent, "Copy report");
+        check("copy has a phone-sized tap target", copy.getBoundingClientRect().height >= 44, true);
         check("disclosure is expanded", open.getAttribute("aria-expanded"), "true");
         check("collapse label", open.textContent, "Hide diagnostic report");
         check("manual selection instruction", note.textContent, "Select the text if you need to share it.");
@@ -323,10 +328,70 @@
       checkTruthy("body failure report keeps the cause and the supported next step",
                   report.value.includes("Response body: The connection failed while reading it.\n" +
                     "Next step: Recheck Wi-Fi in the setup page, then retry the printer check."));
+
+      var copied = [];
+      var allowed = true;
+      var lateCopy = null;
+      var secure = W.isSecureContext;
+      check("narrow phone viewport uses non-secure HTTP like the setup AP", secure, W.innerWidth !== 320);
+      if (secure) {
+        Object.defineProperty(W.navigator, "clipboard", {
+          value: { writeText: function (text) {
+            if (!allowed) return W.Promise.reject(new Error("clipboard blocked"));
+            copied.push(text);
+            return new W.Promise(function (resolve) { lateCopy = resolve; });
+          } },
+        });
+      } else {
+        check("async clipboard is unavailable on setup HTTP", W.navigator.clipboard, undefined);
+        D.execCommand = function (verb) {
+          check("only copy is requested", verb, "copy");
+          check("legacy copy acts on the report", D.activeElement, report);
+          if (allowed) copied.push(report.value.slice(report.selectionStart, report.selectionEnd));
+          return allowed;
+        };
+      }
+      report.setSelectionRange(0, 0);
+      copy.click();
+      if (secure) {
+        check("no premature confirmation", note.textContent, "");
+        copy.click();
+        check("only one pending write", copied.length, 1);
+        lateCopy();
+        await wait(0);
+      }
+      check("only the complete report is copied", copied.length, 1);
+      check("copy payload is the exact safe report", copied[0], report.value);
+      check("successful copy confirmation", note.textContent, "Report copied.");
+
+      allowed = false;
+      copy.click();
+      await wait(0);
+      check("blocked clipboard gives manual instructions", note.textContent,
+            "Could not copy automatically. Select the report text and choose Copy.");
+      check("blocked clipboard leaves the report visible", report.hidden, false);
+      if (!secure) {
+        check("manual fallback selects the entire report on HTTP", report.selectionEnd - report.selectionStart,
+              report.value.length);
+      }
+      report.select();
+      check("manual selection still works after failure", report.selectionEnd - report.selectionStart,
+            report.value.length);
+
+      if (secure) {
+        allowed = true;
+        copy.click();
+      }
       open.click();
+      if (secure) {
+        lateCopy();
+        await wait(0);
+      }
       check("manual collapse immediately hides report", panel.hidden, true);
       check("manual collapse clears selected report", report.value, "");
       check("manual collapse restores disclosure state", open.getAttribute("aria-expanded"), "false");
+      check("manual collapse hides copy", copy.hidden, true);
+      check("a late confirmation cannot repopulate the closed panel", note.textContent, "");
       await showReport("Stage: PrusaLink status check", "HTTP status: 200");
 
       submit("wifiForm");

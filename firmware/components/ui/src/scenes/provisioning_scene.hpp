@@ -222,6 +222,7 @@ class ProvisioningScene {
     // existing Medium luminance step to Full on the shared motion clock.
     HoldClock phase_clock_{};
     app_model::ProvisioningPhase phase_{app_model::ProvisioningPhase::Inactive};
+    theme::Colour setup_title_colour_{theme::Colour::Primary};
     bool phase_seen_{false};
     bool recovery_layout_{false};
     app_model::SetupReopenReason reopen_reason_{app_model::SetupReopenReason::None};

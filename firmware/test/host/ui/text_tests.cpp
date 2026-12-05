@@ -125,6 +125,8 @@ constexpr std::array kEveryId{
     TextId::DemoReturnWaiting,
     TextId::SetupNetworkStartFailed,
     TextId::SetupSessionExpired,
+    TextId::SetupPrusaLinkTimeout,
+    TextId::SetupCheckWifiOnPhone,
 };
 static_assert(kEveryId.size() == kTextIdCount);
 
@@ -135,7 +137,16 @@ TEST(SetupFailureTextTests, KnownEvidenceSelectsAnActionAndMissingEvidenceKeepsT
     constexpr auto request = PrinterValidationStage::Status;
 
     EXPECT_EQ(setup_failed_title({request, PrinterValidationReason::Timeout, 0}),
-              TextId::SetupPrinterSilent);
+              TextId::SetupPrusaLinkTimeout);
+    EXPECT_EQ(setup_failed_title(
+                  {PrinterValidationStage::VersionProbe, PrinterValidationReason::Timeout, 0}),
+              TextId::SetupPrusaLinkTimeout);
+    for (const auto stage :
+         {PrinterValidationStage::AddressCheck, PrinterValidationStage::RequestPreparation,
+          PrinterValidationStage::None}) {
+        EXPECT_EQ(setup_failed_title({stage, PrinterValidationReason::Timeout, 0}),
+                  TextId::SetupPrinterSilent);
+    }
     EXPECT_EQ(setup_failed_title({request, PrinterValidationReason::TransportFailed, 403}),
               TextId::SetupPrinterDenied);
     EXPECT_EQ(setup_failed_title({request, PrinterValidationReason::SchemaMismatch, 200}),
@@ -168,6 +179,8 @@ TEST(SetupFailureTextTests, EachPanelTitlePreservesItsReasonAndAction) {
         {TextId::SetupPrinterDenied, "Printer access denied", "Check the PrusaLink API key."},
         {TextId::SetupPrinterIncomplete, "Printer response incomplete", "Retry on the setup page."},
         {TextId::SetupPrinterSilent, "No reply", "Try again."},
+        {TextId::SetupPrusaLinkTimeout, "PrusaLink did not reply",
+         "Tap \"Check this Wi-Fi\" on your phone."},
         {TextId::SetupPrinterBadReply, "Bad reply", "Scan the QR code."},
         {TextId::SetupPrinterServerError, "Server error", "Try again."},
         {TextId::SetupPrinterNoConnection, "No link", "Scan the QR code."},

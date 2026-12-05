@@ -446,6 +446,7 @@
   function closeDiagnostic() {
     var report = byId("diagnosticReport");
     var note = byId("diagnosticNote");
+    var copy = byId("diagnosticCopy");
     var button = byId("diagnosticOpen");
     var panel = byId("diagnosticPanel");
     ++diagnosticGeneration;
@@ -453,12 +454,54 @@
     cancelEntry(button);
     report.value = "";
     note.textContent = "";
+    copy.removeAttribute("aria-busy");
+    show(copy, false);
     show(report, false);
     show(note, false);
     show(panel, false);
     button.removeAttribute("aria-busy");
     button.setAttribute("aria-expanded", "false");
     setText("diagnosticOpen", "Show diagnostic report");
+  }
+
+  async function copyDiagnostic() {
+    var report = byId("diagnosticReport");
+    var button = byId("diagnosticCopy");
+    if (report.hidden || report.value === "" || button.hasAttribute("aria-busy")) {
+      return;
+    }
+
+    var generation = diagnosticGeneration;
+    var copied = false;
+    button.setAttribute("aria-busy", "true");
+    setText("diagnosticNote", "");
+
+    try {
+      if (window.isSecureContext && navigator.clipboard &&
+          typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(report.value);
+        copied = true;
+      } else {
+        // Setup is usually plain HTTP on the display's AP. Try copying the selected
+        // read-only field synchronously while the tap still grants user activation.
+        report.focus({ preventScroll: true });
+        report.select();
+        report.setSelectionRange(0, report.value.length);
+        copied = typeof document.execCommand === "function" && document.execCommand("copy");
+        if (copied) {
+          report.setSelectionRange(0, 0);
+          button.focus({ preventScroll: true });
+        }
+      }
+    } catch (_) {
+      // The browser can block either clipboard route. The read-only field stays selectable.
+    }
+
+    if (generation === diagnosticGeneration) {
+      button.removeAttribute("aria-busy");
+      setText("diagnosticNote", copied ? "Report copied." :
+        "Could not copy automatically. Select the report text and choose Copy.");
+    }
   }
 
   function setDiagnostic(id) {
@@ -515,6 +558,7 @@
         var report = byId("diagnosticReport");
         report.value = result.report.diagnosticReport;
         setText("diagnosticNote", "Select the text if you need to share it.");
+        show(byId("diagnosticCopy"), report.value !== "");
         show(byId("diagnosticNote"), true);
         show(report, true);
         show(panel, true);
@@ -1136,6 +1180,7 @@
     }
 
     byId("diagnosticOpen").addEventListener("click", toggleDiagnostic);
+    byId("diagnosticCopy").addEventListener("click", copyDiagnostic);
 
     var updateInstall = byId("updateInstall");
     if (updateInstall) {

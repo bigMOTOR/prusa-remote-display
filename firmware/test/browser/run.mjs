@@ -807,7 +807,14 @@ async function main() {
   for (const scenario of cases) {
     arm(scenario);
     const profile = await mkdtemp(join(tmpdir(), "prd-chrome-"));
-    const chrome = spawnChrome(`http://127.0.0.1:${PORT}/`, profile);
+    // Loopback HTTP is a secure context. The narrow diagnostic viewport instead uses a
+    // non-loopback origin mapped to this same server to exercise the actual AP restriction.
+    const setupHttp = scenario.name === "diagnostic-report-retry" && scenario.width === 320;
+    const host = setupHttp ? "prd-setup.test" : "127.0.0.1";
+    const chrome = spawnChrome(`http://${host}:${PORT}/`, profile, setupHttp ? [
+      "--host-resolver-rules=MAP prd-setup.test 127.0.0.1",
+      "--no-proxy-server",
+    ] : []);
     const result = await awaitResult(25000);
     chrome.kill("SIGKILL");
     await discard(profile);
