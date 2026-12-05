@@ -211,6 +211,82 @@ void ordinary(const std::string& directory, const bool printer_status, const boo
 }
 
 #ifndef PRD_STOCK_111
+bool has_label(lv_obj_t* object, const std::string_view text) {
+    if (lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN)) {
+        return false;
+    }
+    if (lv_obj_check_type(object, &lv_label_class) && lv_label_get_text(object) == text) {
+        return true;
+    }
+    for (std::uint32_t index = 0; index < lv_obj_get_child_count(object); ++index) {
+        if (has_label(lv_obj_get_child(object, static_cast<std::int32_t>(index)), text)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void completed_variants(const std::string& directory) {
+    constexpr std::string_view print_81 =
+        R"({"printer":{"state":"PRINTING"},"job":{"id":71,"progress":81}})";
+    constexpr std::string_view print_100 =
+        R"({"printer":{"state":"PRINTING"},"job":{"id":71,"progress":100}})";
+    constexpr std::string_view print_no_percent =
+        R"({"printer":{"state":"PRINTING"},"job":{"id":71}})";
+    constexpr std::string_view finished =
+        R"({"printer":{"state":"FINISHED","temp_nozzle":181,"temp_bed":47}})";
+    constexpr std::string_view finished_partial =
+        R"({"printer":{"state":"FINISHED","temp_nozzle":181,"temp_bed":47},)"
+        R"("job":{"id":71,"progress":81}})";
+    constexpr struct {
+        std::string_view before;
+        std::string_view completed;
+        ProgressValue progress;
+        bool known_job;
+    } variants[] = {
+        {print_81, finished, {true, 81}, true},
+        {print_100, finished, {true, 100}, true},
+        {print_81, kFinish, {true, 100}, true},
+        {print_100, finished_partial, {true, 81}, true},
+        {print_no_percent, finished, {}, true},
+        {R"({"printer":{"state":"PRINTING"}})", finished, {}, false},
+    };
+
+    Pixels first{};
+    for (const auto& variant : variants) {
+        Replay replay;
+        replay.status(variant.before, 1);
+        replay.at(1500);
+        if (variant.before == print_81 || variant.before == print_100) {
+            check(has_label(lv_screen_active(), variant.before == print_81 ? "81" : "100") &&
+                      has_label(lv_screen_active(), "%"),
+                  "Printing still paints the printer's exact progress");
+        }
+        replay.status(variant.completed, 2);
+        check(!has_label(lv_screen_active(), "%"), "completion retires digits on its first frame");
+        replay.at(3000);
+        const auto& state = replay.store.state();
+        check(state.current_job.present == variant.known_job &&
+                  state.current_job.progress == variant.progress &&
+                  replay.view().progress == variant.progress,
+              "completion preserves the independent job and original progress evidence");
+        check(state.last_completed_job.present == variant.known_job &&
+                  state.last_completed_job.progress == variant.progress,
+              "completion snapshot preserves what was observed, including absence");
+        check(replay.view().subject == SubjectState::Completed &&
+                  has_label(lv_screen_active(), "Completed") && !has_label(lv_screen_active(), "%"),
+              "the settled screen acknowledges Completed without a percentage");
+        if (&variant == &variants[0]) {
+            first = pixels;
+            if (directory != "-") {
+                record(directory + "/completed-without-percent.rgb565");
+            }
+        }
+        check(pixels == first, "all six job-progress cases paint the same Completed framebuffer");
+    }
+    std::puts("PASS six Completed variants preserve records and paint the same outcome");
+}
+
 void status_transitions(const std::string& directory) {
     Replay replay;
     replay.dispatch(Event::display_preferences(replay.now(),
@@ -316,7 +392,7 @@ void status_transitions(const std::string& directory) {
 } // namespace
 
 int main(int argc, char** argv) {
-    check(argc == 3, "printer_status <output-dir> <timer|status|transitions>");
+    check(argc == 3, "printer_status <output-dir> <timer|status|transitions|completed>");
     const std::string mode = argv[2];
     lv_init();
     auto* display = lv_display_create(kWidth, kHeight);
@@ -328,8 +404,11 @@ int main(int argc, char** argv) {
     ui::controller::note_panel_visible(true);
 
 #ifndef PRD_STOCK_111
-    if (mode == "transitions") {
+    if (mode == "completed") {
+        completed_variants(argv[1]);
+    } else if (mode == "transitions") {
         status_transitions(argv[1]);
+        completed_variants(argv[1]);
     } else
 #endif
     {

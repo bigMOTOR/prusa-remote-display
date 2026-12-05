@@ -123,6 +123,8 @@ constexpr std::array<Entry, kTextIdCount> kEnglish{{
     {TextId::DemoReturnWaiting, "Waiting for a live update."},
     {TextId::SetupNetworkStartFailed, "Setup Wi-Fi did not start"},
     {TextId::SetupSessionExpired, "Setup session expired"},
+    {TextId::SetupPrusaLinkTimeout, "PrusaLink did not reply"},
+    {TextId::SetupCheckWifiOnPhone, "Tap \"Check this Wi-Fi\" on your phone."},
 }};
 
 // --- Compile-time catalogue integrity --------------------------------------
@@ -207,6 +209,7 @@ std::string_view lookup(const TextId text_id) {
 
 TextId setup_failed_title(const app_model::PrinterValidationFailure failure) {
     using app_model::PrinterValidationReason;
+    using app_model::PrinterValidationStage;
 
     if (failure.reason == PrinterValidationReason::None ||
         failure.reason == PrinterValidationReason::Cancelled) {
@@ -225,6 +228,10 @@ TextId setup_failed_title(const app_model::PrinterValidationFailure failure) {
 
     switch (failure.reason) {
     case PrinterValidationReason::Timeout:
+        if (failure.stage == PrinterValidationStage::VersionProbe ||
+            failure.stage == PrinterValidationStage::Status) {
+            return TextId::SetupPrusaLinkTimeout;
+        }
         return TextId::SetupPrinterSilent;
     case PrinterValidationReason::Unreachable:
         return TextId::SetupPrinterUnreachable;
@@ -260,6 +267,8 @@ TextId setup_failed_action(const TextId title) {
         return TextId::AccessCheckKey;
     case TextId::SetupPrinterIncomplete:
         return TextId::SetupRetryOnPage;
+    case TextId::SetupPrusaLinkTimeout:
+        return TextId::SetupCheckWifiOnPhone;
     case TextId::SetupPrinterSilent:
     case TextId::SetupPrinterServerError:
         return TextId::SetupRetry;

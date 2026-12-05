@@ -217,11 +217,17 @@ struct Box {
     return (value >> 5) & 0x3F;
 }
 
+[[nodiscard]] bool red_title_ink(const std::uint16_t value) {
+    const int red = value >> 11;
+    return red * 63 > green565(value) * 31 + 150;
+}
+
 // Compare the location of strong ink to the other frame's more permissive support.
 // This allows adjacent antialiasing levels to change without treating them as displaced ink.
 // The distance is Chebyshev (pixels on the farther axis), with both directions checked.
 [[nodiscard]] int title_ink_step(const Frame& before, const Frame& after, const lv_area_t& from,
-                                 const lv_area_t& to) {
+                                 const lv_area_t& to,
+                                 const std::uint32_t ink = theme::kColorPrimary) {
     const int left = std::min(from.x1, to.x1);
     const int right = std::max(from.x2, to.x2);
     const int top = std::min(from.y1, to.y1);
@@ -230,7 +236,7 @@ struct Box {
     const int rows = bottom - top + 3;
     constexpr int unreachable = w + h;
     const int paper = green565(after.front());
-    const int solid = green565(rgb565(theme::kColorPrimary));
+    const int solid = green565(rgb565(ink));
     const int support = paper + (solid - paper) * 15 / 100;
     const int core = paper + (solid - paper) * 55 / 100;
     std::vector<int> distance(rows * stride, unreachable);
@@ -522,14 +528,14 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--controls") == 0) {
         return controls();
     }
-    require(argc == 2, "output directory, --controls, or --title-interior-jump");
+    require(argc == 2, "output directory, - for no captures, --controls, or --title-interior-jump");
 
     namespace controller = prd::ui::controller;
     const std::filesystem::path out{argv[1]};
     const bool interior_jump_control = std::strcmp(argv[1], "--title-interior-jump") == 0;
     const auto save_frame = [&](const std::string& name, const char* open_failure,
                                 const char* write_failure) {
-        if (!interior_jump_control) {
+        if (!interior_jump_control && out != "-") {
             const auto path = out / (name + ".rgb565");
             auto* const file = std::fopen(path.c_str(), "wb");
             require(file, open_failure);
@@ -2601,7 +2607,11 @@ int main(int argc, char** argv) {
              "Printer response incomplete",
              "Retry on the setup page."},
             {{Stage::Status, Reason::None, 0}, "That did not work", "Scan the QR code."},
-            {{Stage::Status, Reason::Timeout, 0}, "No reply", "Try again."},
+            {{Stage::Status, Reason::Cancelled, 0}, "That did not work", "Scan the QR code."},
+            {{Stage::Status, Reason::Timeout, 0},
+             "PrusaLink did not reply",
+             "Tap \"Check this Wi-Fi\" on your phone."},
+            {{Stage::RequestPreparation, Reason::Timeout, 0}, "No reply", "Try again."},
             {{Stage::VersionProbe, Reason::Unreachable, 0},
              "Printer unreachable",
              "Check printer power and address."},
@@ -2712,6 +2722,9 @@ int main(int argc, char** argv) {
         };
 
         for (const auto& test : cases) {
+            const bool red =
+                test.failure.reason != Reason::None && test.failure.reason != Reason::Cancelled;
+            const auto ink = red ? theme::kColorError : theme::kColorPrimary;
             blank();
             controller::set_setup_session(wide_session);
             controller::apply(setup);
@@ -2784,6 +2797,11 @@ int main(int argc, char** argv) {
                 auto* const title = visible_label(screen, test.reason);
                 require(title, "the current reason is retained");
                 auto [reason, isolated] = title_ink(title, qr_top);
+                require(std::any_of(isolated.begin(), isolated.end(), red_title_ink) == red,
+                        "painted title ink matches the concrete failure from its first frame");
+                require(std::count_if(pixels.begin(), pixels.end(), red_title_ink) ==
+                            std::count_if(isolated.begin(), isolated.end(), red_title_ink),
+                        "only the title paints red during entry");
                 boxes[0] = reason;
                 drawn[0] = true;
                 require(reason.x1 >= theme::kCanvasContent.x &&
@@ -2802,7 +2820,8 @@ int main(int argc, char** argv) {
                                 "interior jump starts from identical native title frames");
                         jump_title_second_line(isolated, reason);
                     }
-                    const int ink_step = title_ink_step(previous_title, isolated, from, reason);
+                    const int ink_step =
+                        title_ink_step(previous_title, isolated, from, reason, ink);
                     const TitleStep step{time, edge, ink_step, from, reason};
                     if (edge > kMaxTitleEdgeStep) {
                         print_step(step, "edge discontinuity");
@@ -2907,6 +2926,14 @@ int main(int argc, char** argv) {
                 }
             }
             require(!tick(16), "wide recovery copy settles without idle work");
+            auto* const settled_title = visible_label(screen, test.reason);
+            const auto [settled_box, settled_ink] = title_ink(settled_title, kFailureQrTop);
+            (void)settled_box;
+            require(count_colour(settled_ink, rgb565(ink)) > 0,
+                    "the settled title paints its exact palette token");
+            require(std::count_if(pixels.begin(), pixels.end(), red_title_ink) ==
+                        std::count_if(settled_ink.begin(), settled_ink.end(), red_title_ink),
+                    "the settled action and QR stay free of red ink");
 
             controller::apply(validating);
             tick(0);
@@ -2915,7 +2942,14 @@ int main(int argc, char** argv) {
             require(!visible_label(screen, test.reason) && !visible_label(screen, test.action) &&
                         qr_matches(kFailureQrTop),
                     "wide retry retires copy and holds QR");
+            require(std::none_of(pixels.begin(), pixels.end(), red_title_ink),
+                    "the first Checking frame replaces red with primary ink");
             tick(1120);
+            auto* const retry_title = visible_label(screen, "Checking that network");
+            require(retry_title &&
+                        lv_color_eq(lv_obj_get_style_text_color(retry_title, LV_PART_MAIN),
+                                    theme::colour(theme::Colour::Primary)),
+                    "settled Checking uses the original primary title colour");
             controller::apply(setup);
             tick(0);
             check_manual("Join this network", "", kFailureQrTop);

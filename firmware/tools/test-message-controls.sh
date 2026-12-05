@@ -51,7 +51,7 @@ DEFS=(-DPRD_ASAN_MODE="$MODE" -DLV_CONF_INCLUDE_SIMPLE -DPRD_QR_TEMP_AUDIT)
 # Restore the old title layout from dbdc99b619a6991ae9750c6a2f13b3218ed85b62
 # (provisioning_scene.cpp blob a783dd831480d078d7b40c8100b03a9d6a1b978f).
 # This source tree is the result of applying the cumulative patch d7dcdaf00e04d9963d84b8d45e13f4d923f669ed2f7eda6b0fdbfa7e79724b33.
-# Preserve the current checking title, QR, action and rows.
+# Preserve the current title palette, checking title, QR, action and rows.
 restore_setup_title_snap() {
  python3 - "$1" "$2" <<'PY'
 from pathlib import Path
@@ -75,7 +75,7 @@ destination.write_text(before + """    const bool full_title = qr_y >= kFailureT
         lv_obj_set_width(title_, width);
     }
     if (lv_obj_get_style_text_font(title_, LV_PART_MAIN) != fonts::for_role(role)) {
-        theme::apply_text_style(title_, role, theme::Colour::Primary);
+        theme::apply_text_style(title_, role, setup_title_colour_);
     }
     recovery_title_motion_.stop(title_);
 """ + found_end + after)

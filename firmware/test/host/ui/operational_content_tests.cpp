@@ -262,14 +262,14 @@ TEST(OperationalContentTests, ARecordTheMachineNeverSuppliedStillRestsAtEitherCo
     EXPECT_EQ(resolve(degraded(current)).arrangement, Arrangement::Resting);
 }
 
-TEST(OperationalContentTests, ATerminalStateKeepsItsOutcomeArrangementAndItsRecord) {
-    // §7's worked example at the composition layer: Completed's record is still true, so the
-    // outcome-first stack keeps both its rows and its order.
+TEST(OperationalContentTests, CompletedKeepsOneOutcomeWithoutANumericRowAtReducedConfidence) {
     const auto current = project(prd::fake_source::state_for(Fixture::Completed));
+    ASSERT_TRUE(current.job_record_supplied);
     const auto after = resolve(degraded(current));
 
     EXPECT_EQ(after.arrangement, Arrangement::Outcome);
-    EXPECT_TRUE(after.show_progress) << "the count the machine reached is still true";
+    EXPECT_FALSE(after.show_progress);
+    EXPECT_FALSE(after.record_row);
     EXPECT_EQ(after.title_colour, prd::ui::theme::Colour::Success)
         << "§5.2's exception is not confidence";
 }
@@ -508,7 +508,13 @@ TEST(OperationalContentTests, PreparingsSubtitleCannotReturnWithoutAMachineSuppl
         EXPECT_NE(std::find(provisioning_ids.begin(), provisioning_ids.end(), id),
                   provisioning_ids.end());
     }
-    EXPECT_EQ(kTextIdCount, kSetupRecoveryTitleIndex + kSetupRecoveryTitles.size())
+    // The PrusaLink timeout has its own paired title/action, only in SetupFailed.
+    constexpr auto kPrusaLinkTimeoutIndex = kSetupRecoveryTitleIndex + kSetupRecoveryTitles.size();
+    EXPECT_EQ(prd::ui::text::text_id_at(kPrusaLinkTimeoutIndex), TextId::SetupPrusaLinkTimeout);
+    EXPECT_EQ(prd::ui::text::text_id_at(kPrusaLinkTimeoutIndex + 1), TextId::SetupCheckWifiOnPhone);
+    EXPECT_EQ(prd::ui::text::setup_failed_action(TextId::SetupPrusaLinkTimeout),
+              TextId::SetupCheckWifiOnPhone);
+    EXPECT_EQ(kTextIdCount, kPrusaLinkTimeoutIndex + 2)
         << "a catalogue entry was added; if it is a Preparing subtitle, "
            "API Research Report §16.4 has to have been superseded first";
     for (std::size_t index = 0; index < kSetupFailureTitles.size(); ++index) {
@@ -598,17 +604,22 @@ TEST(OperationalContentTests, PausedCarriesNoActionSubtitle) {
 
 // --- Completed --------------------------------------------------------------
 
-TEST(OperationalContentTests, CompletedLeadsWithItsOutcome) {
-    // The adopted outcome-first hierarchy. §9 makes the acknowledgement what this state exists
-    // to say; leading with the record put the job's historical figure above the outcome.
-    const auto content = content_for(Fixture::Completed);
-
-    EXPECT_EQ(content.arrangement, Arrangement::Outcome);
-
-    // THE RECORD IS MOVED, NOT REMOVED. §9 keeps Completed's components identical to Printing's,
-    // and §3.2 requires the record to survive as the numeric value where the form cannot host
-    // it — which at Completed's energy it cannot, because the shape is open.
-    EXPECT_TRUE(content.show_progress);
+TEST(OperationalContentTests, CompletedOmitsTheNumericRowForEveryReportedPercent) {
+    using prd::app_model::ProgressValue;
+    auto state = prd::fake_source::state_for(Fixture::Completed);
+    ASSERT_TRUE(state.current_job.present);
+    for (const auto progress :
+         {ProgressValue{}, ProgressValue{true, 81}, ProgressValue{true, 100}}) {
+        state.current_job.progress = progress;
+        const auto view = project(state);
+        EXPECT_EQ(view.progress, progress);
+        EXPECT_EQ(view.job_record_supplied, progress.known);
+        const auto content = resolve(view);
+        EXPECT_EQ(content.arrangement, Arrangement::Outcome);
+        EXPECT_EQ(content.form, prd::ui::scene::kEnergyCompleted);
+        EXPECT_FALSE(content.show_progress);
+        EXPECT_FALSE(content.record_row);
+    }
 }
 
 TEST(OperationalContentTests, CompletedIsTheOnlyStateThatLeadsWithItsOutcome) {
@@ -642,14 +653,7 @@ TEST(OperationalContentTests, TheArrangementFollowsTheRecordForEveryOtherState) 
     }
 }
 
-TEST(OperationalContentTests, ACompletedJobWithNoRecordCannotLeadWithOne) {
-    // The one combination no fixture reaches, and the reason the rule lives in one place rather
-    // than inside the Completed case. A machine that reports a finished print without ever
-    // having supplied its progress leaves nothing to put in the second row, so the stack is the
-    // resting one — not an outcome stack with a hole where the record should be.
-    //
-    // Built through the real reducer and projection, like every other case here: a terminal
-    // printer state with no job ever observed.
+TEST(OperationalContentTests, FinishedWithoutAnyObservedJobStillAcknowledgesTheOutcome) {
     const auto now = prd::test::at_ms(1000);
     const auto state = prd::test::with_printer_state(
         prd::test::with_connection(prd::test::booted_device(),
@@ -657,9 +661,13 @@ TEST(OperationalContentTests, ACompletedJobWithNoRecordCannotLeadWithOne) {
         prd::app_model::PrinterState::Finished, now, 1);
     const auto content = resolve(project(state));
 
-    ASSERT_EQ(project(state).subject, SubjectState::Completed);
+    EXPECT_FALSE(state.current_job.present);
+    const auto view = project(state);
+    ASSERT_EQ(view.subject, SubjectState::Completed);
+    EXPECT_FALSE(view.job_record_supplied);
     EXPECT_FALSE(content.show_progress);
-    EXPECT_EQ(content.arrangement, Arrangement::Resting);
+    EXPECT_FALSE(content.record_row);
+    EXPECT_EQ(content.arrangement, Arrangement::Outcome);
 }
 
 TEST(OperationalContentTests, CompletedAcknowledgesInTheSuccessColour) {
@@ -668,7 +676,7 @@ TEST(OperationalContentTests, CompletedAcknowledgesInTheSuccessColour) {
 
     EXPECT_EQ(content.title_id, TextId::StateCompleted);
     EXPECT_EQ(content.title_colour, prd::ui::theme::Colour::Success);
-    EXPECT_TRUE(content.show_progress);
+    EXPECT_FALSE(content.show_progress);
 }
 
 TEST(OperationalContentTests, CompletedIsTheOnlyStateThatChangesTheTitleColour) {

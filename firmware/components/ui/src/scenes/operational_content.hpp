@@ -53,15 +53,10 @@ enum class Arrangement : std::uint8_t {
     Operational,
 
     // No record to lead with, so the state word and the third line centre in the region.
-    // Ready and Preparing, and any state whose record the machine never supplied.
+    // Ready and Preparing, and other states without a supplied record.
     Resting,
 
-    // COMPLETED ONLY: the acknowledgement first, the record beneath it.
-    //
-    // §9 makes Completed's acknowledgement the thing that state exists to say, and §5.2 gives it
-    // the family's only chromatic text. Leading with the record instead put the job's historical
-    // figure above the outcome — the reader met "100 %" and had to look below it to learn what
-    // had happened. This is the adopted outcome-first hierarchy.
+    // Completed's green acknowledgement and expressive arc, with no numeric row.
     Outcome,
 };
 
@@ -80,7 +75,7 @@ struct OperationalContent {
     // The shape is now a function (scenes/operational_form.hpp) rather than a choice.
     std::optional<Energy> form;
 
-    // The large numeral. Absent in the resting states, which carry no progress.
+    // The large numeral. Absent in the resting states and in Completed.
     //
     // THIS IS THE RECORD, AND IT IS SEPARATE FROM THE FORM (§3.2: "The record shall never
     // determine the form's shape"). A state's form follows its energy whatever the record
@@ -105,8 +100,7 @@ struct OperationalContent {
 
     // The order the centre stack is built in. Separate from `show_progress`, which is the
     // record's PRESENCE: presence answers §7, and this answers §6's question of where a present
-    // component sits. The two agreed for the whole family until Completed needed to show the
-    // record and not lead with it.
+    // component sits. Completed keeps its acknowledgement layout independent of progress.
     Arrangement arrangement{Arrangement::Operational};
 
     TitleSource title{TitleSource::None};
