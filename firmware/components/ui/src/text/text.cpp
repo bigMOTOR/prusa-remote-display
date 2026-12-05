@@ -125,7 +125,7 @@ constexpr std::array<Entry, kTextIdCount> kEnglish{{
     {TextId::SetupSessionExpired, "Setup session expired"},
     {TextId::SetupPrusaLinkTimeout, "PrusaLink did not reply"},
     {TextId::SetupCheckWifiOnPhone, "Tap \"Check this Wi-Fi\" on your phone."},
-    {TextId::SetupCheckTimedOut, "Check timed out"},
+    {TextId::SetupCheckTimedOut, "Printer check timed out"},
 }};
 
 // --- Compile-time catalogue integrity --------------------------------------

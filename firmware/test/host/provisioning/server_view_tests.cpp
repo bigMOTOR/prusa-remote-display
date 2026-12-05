@@ -188,6 +188,25 @@ TEST(SetupDiagnosticTests, LocalFailuresReportTheLocalStageWithoutAPrinterRespon
               "Summary: The display could not send the PrusaLink request.");
 }
 
+TEST(SetupDiagnosticTests, OuterPrinterCheckDeadlineAdvertisesAReportWithoutHttpEvidence) {
+    using prd::app_model::PrinterValidationReason;
+    using prd::app_model::PrinterValidationStage;
+    const prd::app_model::SemanticVersion version{1, 2, 0, ""};
+    auto snapshot = editing_on_station_a();
+    snapshot.set_setup_state(SetupState::Failed, "printer-unreachable",
+                             {PrinterValidationStage::None, PrinterValidationReason::Timeout, 0});
+
+    const auto status =
+        status_body(snapshot, Surface::SetupAccessPoint, kVersion, CsrfToken{kToken});
+    EXPECT_TRUE(contains(status, R"("setupReason":"printer-unreachable")"));
+    EXPECT_TRUE(contains(status, R"("diagnosticReportId":"1")"));
+    EXPECT_FALSE(contains(status, "printerResponseIncomplete"));
+    EXPECT_EQ(diagnostic_report(snapshot, "1", version),
+              "Prusa Remote Display setup diagnostic\nFirmware: 1.2.0\n"
+              "Stage: Printer check\n"
+              "Summary: The printer check did not finish before the display's time limit.");
+}
+
 TEST(SetupDiagnosticTests, TransportFailureDistinguishesReceivedHeadersFromInterruptedBody) {
     using prd::app_model::PrinterValidationReason;
     using prd::app_model::PrinterValidationStage;

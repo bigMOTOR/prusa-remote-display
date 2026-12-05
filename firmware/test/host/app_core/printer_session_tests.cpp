@@ -9,7 +9,6 @@
 #include "app_model/reducer.hpp"
 #include "printer_session.hpp"
 #include "provisioning_flow.hpp"
-#include "server_view.hpp"
 #include "support/fake_key_value.hpp"
 #include "text/text.hpp"
 
@@ -203,19 +202,9 @@ TEST(ValidationIdentityTests, TheOuterDeadlineGivesATruthfulPhoneActionWithoutAn
         app_model::reduce(checking, app_model::Event::provisioning_phase(
                                         {}, app_model::ProvisioningPhase::SetupFailed, *failure));
     const auto title = ui::text::setup_failed_title(app_model::project(failed).setup_failure);
-    EXPECT_EQ(ui::text::lookup(title), "Check timed out");
+    EXPECT_EQ(ui::text::lookup(title), "Printer check timed out");
     EXPECT_EQ(ui::text::lookup(ui::text::setup_failed_action(title)),
               "Tap \"Check this Wi-Fi\" on your phone.");
-
-    const auto browser_status = [](const app_model::PrinterValidationFailure evidence) {
-        provisioning::ServerSnapshot snapshot;
-        snapshot.set_setup_state(
-            provisioning::SetupState::Failed,
-            provisioning_flow::log_label(provisioning_flow::Failure::PrinterUnreachable), evidence);
-        return provisioning::status_body(snapshot, provisioning::Surface::SetupAccessPoint, "1.2.0",
-                                         provisioning::CsrfToken{"test-token"});
-    };
-    EXPECT_EQ(browser_status(*failure), browser_status({}));
 }
 
 // --- Report ingress --------------------------------------------------------
