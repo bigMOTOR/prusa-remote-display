@@ -312,6 +312,7 @@ enum class TextId : std::uint8_t {
     SetupSessionExpired = 74,
     SetupPrusaLinkTimeout = 75,
     SetupCheckWifiOnPhone = 76,
+    SetupCheckTimedOut = 77,
 };
 
 // ⛔ FIVE IDS FOR TWO SENTENCES, DELIBERATELY. FactoryResetRestartDisplay, StorageRestartDisplay,
@@ -319,7 +320,7 @@ enum class TextId : std::uint8_t {
 // entries so the four causes can be reworded independently — sharing one id would mean a change
 // written for one fault silently rewording three others, which is the "a sentence is a claim about
 // every route that emits it" rule applied to the catalogue itself.
-inline constexpr std::size_t kTextIdCount = 77;
+inline constexpr std::size_t kTextIdCount = 78;
 
 // The English string. Never empty, and always within the generated glyph subset —
 // both properties are asserted at compile time in text.cpp.

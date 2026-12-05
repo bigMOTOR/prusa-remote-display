@@ -514,7 +514,8 @@ TEST(OperationalContentTests, PreparingsSubtitleCannotReturnWithoutAMachineSuppl
     EXPECT_EQ(prd::ui::text::text_id_at(kPrusaLinkTimeoutIndex + 1), TextId::SetupCheckWifiOnPhone);
     EXPECT_EQ(prd::ui::text::setup_failed_action(TextId::SetupPrusaLinkTimeout),
               TextId::SetupCheckWifiOnPhone);
-    EXPECT_EQ(kTextIdCount, kPrusaLinkTimeoutIndex + 2)
+    EXPECT_EQ(prd::ui::text::text_id_at(kPrusaLinkTimeoutIndex + 2), TextId::SetupCheckTimedOut);
+    EXPECT_EQ(kTextIdCount, kPrusaLinkTimeoutIndex + 3)
         << "a catalogue entry was added; if it is a Preparing subtitle, "
            "API Research Report §16.4 has to have been superseded first";
     for (std::size_t index = 0; index < kSetupFailureTitles.size(); ++index) {

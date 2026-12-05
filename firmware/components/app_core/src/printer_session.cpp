@@ -110,8 +110,14 @@ prusalink::Transaction transaction_for(const provisioning_flow::StagedPair& stag
     return transaction;
 }
 
-bool expired(const Validation& validation, const std::int64_t now_us) {
-    return validation.deadline_us != 0 && now_us >= validation.deadline_us;
+std::optional<app_model::PrinterValidationFailure> deadline_failure(const Validation& validation,
+                                                                    const std::int64_t now_us) {
+    if (validation.deadline_us == 0 || now_us < validation.deadline_us) {
+        return std::nullopt;
+    }
+
+    return app_model::PrinterValidationFailure{app_model::PrinterValidationStage::None,
+                                               app_model::PrinterValidationReason::Timeout, 0};
 }
 
 bool operator==(const Target& lhs, const Target& rhs) {

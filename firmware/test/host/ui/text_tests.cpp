@@ -127,6 +127,7 @@ constexpr std::array kEveryId{
     TextId::SetupSessionExpired,
     TextId::SetupPrusaLinkTimeout,
     TextId::SetupCheckWifiOnPhone,
+    TextId::SetupCheckTimedOut,
 };
 static_assert(kEveryId.size() == kTextIdCount);
 
@@ -142,11 +143,13 @@ TEST(SetupFailureTextTests, KnownEvidenceSelectsAnActionAndMissingEvidenceKeepsT
                   {PrinterValidationStage::VersionProbe, PrinterValidationReason::Timeout, 0}),
               TextId::SetupPrusaLinkTimeout);
     for (const auto stage :
-         {PrinterValidationStage::AddressCheck, PrinterValidationStage::RequestPreparation,
-          PrinterValidationStage::None}) {
+         {PrinterValidationStage::AddressCheck, PrinterValidationStage::RequestPreparation}) {
         EXPECT_EQ(setup_failed_title({stage, PrinterValidationReason::Timeout, 0}),
                   TextId::SetupPrinterSilent);
     }
+    EXPECT_EQ(
+        setup_failed_title({PrinterValidationStage::None, PrinterValidationReason::Timeout, 0}),
+        TextId::SetupCheckTimedOut);
     EXPECT_EQ(setup_failed_title({request, PrinterValidationReason::TransportFailed, 403}),
               TextId::SetupPrinterDenied);
     EXPECT_EQ(setup_failed_title({request, PrinterValidationReason::SchemaMismatch, 200}),

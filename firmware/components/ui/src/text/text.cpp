@@ -125,6 +125,7 @@ constexpr std::array<Entry, kTextIdCount> kEnglish{{
     {TextId::SetupSessionExpired, "Setup session expired"},
     {TextId::SetupPrusaLinkTimeout, "PrusaLink did not reply"},
     {TextId::SetupCheckWifiOnPhone, "Tap \"Check this Wi-Fi\" on your phone."},
+    {TextId::SetupCheckTimedOut, "Check timed out"},
 }};
 
 // --- Compile-time catalogue integrity --------------------------------------
@@ -228,6 +229,9 @@ TextId setup_failed_title(const app_model::PrinterValidationFailure failure) {
 
     switch (failure.reason) {
     case PrinterValidationReason::Timeout:
+        if (failure.stage == PrinterValidationStage::None) {
+            return TextId::SetupCheckTimedOut;
+        }
         if (failure.stage == PrinterValidationStage::VersionProbe ||
             failure.stage == PrinterValidationStage::Status) {
             return TextId::SetupPrusaLinkTimeout;
@@ -267,6 +271,7 @@ TextId setup_failed_action(const TextId title) {
         return TextId::AccessCheckKey;
     case TextId::SetupPrinterIncomplete:
     case TextId::SetupPrusaLinkTimeout:
+    case TextId::SetupCheckTimedOut:
     case TextId::SetupPrinterServerError:
     case TextId::SetupPrinterBadReply:
     case TextId::SetupPrinterNoConnection:
