@@ -1512,7 +1512,7 @@ int main(int argc, char** argv) {
         collect(lv_screen_active(), drawn);
         require(drawn.labels.count("Printer response incomplete") == 1,
                 "accurate body failure reason");
-        require(drawn.labels.count("Retry on the setup page.") == 1,
+        require(drawn.labels.count("Tap \"Check this Wi-Fi\" on your phone.") == 1,
                 "accurate body failure advice");
     }
     tick(1100);
@@ -1773,7 +1773,7 @@ int main(int argc, char** argv) {
     check_validation_clearance("retry interrupts in-flight failure");
     require(recovery_qr_top(settled_setup) == interrupted_top &&
                 !visible_label(setup_screen, "Printer response incomplete") &&
-                !visible_label(setup_screen, "Retry on the setup page."),
+                !visible_label(setup_screen, "Tap \"Check this Wi-Fi\" on your phone."),
             "retry clears both stale failure lines without moving the QR");
     tick(40);
     const auto retry_top = recovery_qr_top(settled_setup);
@@ -1787,7 +1787,7 @@ int main(int argc, char** argv) {
             "a second failure during the entry does not restart or reverse the QR");
     tick(220);
     require(visible_label(setup_screen, "Printer response incomplete") &&
-                visible_label(setup_screen, "Retry on the setup page.") &&
+                visible_label(setup_screen, "Tap \"Check this Wi-Fi\" on your phone.") &&
                 same_code(pixels, kFailureQrTop),
             "the true copy and full QR settle at the accepted endpoint");
     save_setup_phase("interrupted-failure-middle");
@@ -1817,7 +1817,7 @@ int main(int argc, char** argv) {
     };
     const auto failure_copy_hidden = [&] {
         return !visible_label(setup_screen, "Printer response incomplete") &&
-               !visible_label(setup_screen, "Retry on the setup page.");
+               !visible_label(setup_screen, "Tap \"Check this Wi-Fi\" on your phone.");
     };
     start_in_flight();
     controller::apply(back);
@@ -1848,7 +1848,7 @@ int main(int argc, char** argv) {
     tick(0);
     require(same_code(pixels, kFailureQrTop) &&
                 visible_label(setup_screen, "Printer response incomplete") &&
-                visible_label(setup_screen, "Retry on the setup page."),
+                visible_label(setup_screen, "Tap \"Check this Wi-Fi\" on your phone."),
             "return from a statement draws the current failure and settled QR");
 
     start_in_flight();
@@ -1890,7 +1890,7 @@ int main(int argc, char** argv) {
         Drawn drawn;
         collect(lv_screen_active(), drawn);
         require(drawn.labels.count("Printer response incomplete") == 0 &&
-                    drawn.labels.count("Retry on the setup page.") == 0 &&
+                    drawn.labels.count("Tap \"Check this Wi-Fi\" on your phone.") == 0 &&
                     drawn.labels.count(session_password) == 0,
                 "operational paint has no recovery copy or setup credential");
     };
@@ -2605,7 +2605,7 @@ int main(int argc, char** argv) {
         } cases[]{
             {{Stage::Status, Reason::TransportFailed, 200},
              "Printer response incomplete",
-             "Retry on the setup page."},
+             "Tap \"Check this Wi-Fi\" on your phone."},
             {{Stage::Status, Reason::None, 0}, "That did not work", "Scan the QR code."},
             {{Stage::Status, Reason::Cancelled, 0}, "That did not work", "Scan the QR code."},
             {{Stage::Status, Reason::Timeout, 0},
@@ -2618,9 +2618,15 @@ int main(int argc, char** argv) {
             {{Stage::VersionProbe, Reason::Unauthorized, 403},
              "Printer access denied",
              "Check the PrusaLink API key."},
-            {{Stage::Status, Reason::PrinterError, 503}, "Server error", "Try again."},
-            {{Stage::Status, Reason::HostUnusable, 0}, "No link", "Scan the QR code."},
-            {{Stage::Status, Reason::MalformedBody, 200}, "Bad reply", "Scan the QR code."},
+            {{Stage::Status, Reason::PrinterError, 503},
+             "Server error",
+             "Tap \"Check this Wi-Fi\" on your phone."},
+            {{Stage::Status, Reason::HostUnusable, 0},
+             "No link",
+             "Tap \"Check this Wi-Fi\" on your phone."},
+            {{Stage::Status, Reason::MalformedBody, 200},
+             "Bad reply",
+             "Tap \"Check this Wi-Fi\" on your phone."},
         };
 
         auto* screen = lv_screen_active();

@@ -266,14 +266,13 @@ TextId setup_failed_action(const TextId title) {
     case TextId::SetupPrinterDenied:
         return TextId::AccessCheckKey;
     case TextId::SetupPrinterIncomplete:
-        return TextId::SetupRetryOnPage;
     case TextId::SetupPrusaLinkTimeout:
-        return TextId::SetupCheckWifiOnPhone;
-    case TextId::SetupPrinterSilent:
     case TextId::SetupPrinterServerError:
-        return TextId::SetupRetry;
     case TextId::SetupPrinterBadReply:
     case TextId::SetupPrinterNoConnection:
+        return TextId::SetupCheckWifiOnPhone;
+    case TextId::SetupPrinterSilent:
+        return TextId::SetupRetry;
     default:
         return TextId::SetupScan;
     }
