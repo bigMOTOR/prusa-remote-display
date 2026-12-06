@@ -254,6 +254,68 @@
     "printer-unusable-response": async function () {
       await printerFailure("That Wi-Fi worked, but the printer response could not be used. Check the PrusaLink address and printer firmware. Check this Wi-Fi again before retrying.");
     },
+    "printer-check-timed-out": async function () {
+      checkTruthy("reached printer step", await reachPrinterStep());
+      type("printerHost", "192.168.1.50");
+      type("printerApiKey", "PLACEHOLDERKEY123");
+      submit("printerForm");
+      for (var i = 0; i < 40 && byId("wifiForm").hidden; i += 1) await wait(150);
+      var retry = byId("wifiSubmit");
+      var title = byId("setupFeedbackReason");
+      var action = byId("setupFeedbackAction");
+      var lead = byId("lead");
+      check("exact LCD heading on the phone", title.textContent, "Printer check timed out");
+      check("one exact recovery instruction", action.textContent, "Check this Wi-Fi");
+      check("truthful Wi-Fi subtitle", lead.textContent, "Your Wi-Fi worked.");
+      checkTruthy("heading, action and subtitle visible", [title, action, lead].every(function (el) {
+        return el.getClientRects().length > 0 && css(el.id, "visibility") === "visible";
+      }));
+      check("matching recovery button", retry.textContent, "Check this Wi-Fi");
+      checkTruthy("recovery button visible and enabled", retry.getClientRects().length && !retry.disabled);
+      check("only Wi-Fi is primary", css("wifiSubmit", "backgroundColor"), ACCENT);
+      check("printer cannot be submitted until Wi-Fi is rechecked", byId("printerSubmit").getClientRects().length, 0);
+      check("network preserved", byId("wifiSsid").value, "ProbeNet");
+      check("password preserved", byId("wifiPassword").value === "placeholder123", true);
+      checkTruthy("phone has no horizontal overflow", D.documentElement.scrollWidth <= W.innerWidth);
+
+      var open = byId("diagnosticOpen");
+      var report = byId("diagnosticReport");
+      checkTruthy("optional report follows recovery button", bounds("wifiSubmit").bottom <= bounds("diagnosticOpen").top);
+      checkTruthy("optional report is visible and collapsed", open.getClientRects().length && report.hidden);
+      open.click();
+      for (var j = 0; j < 40 && report.hidden; j += 1) await wait(20);
+      checkTruthy("report opens and remains read-only", !report.hidden && report.readOnly);
+      check("exact safe deadline report", report.value,
+        "Prusa Remote Display setup diagnostic\nFirmware: 1.2.0\nStage: Printer check\n" +
+        "Summary: The printer check did not finish before the display's time limit.");
+      var copied = "";
+      if (W.isSecureContext) {
+        Object.defineProperty(W.navigator, "clipboard", { value: {
+          writeText: function (text) {
+            copied = text;
+            return W.Promise.resolve();
+          },
+        } });
+      } else {
+        D.execCommand = function (verb) {
+          check("legacy copy acts on the report", D.activeElement, report);
+          check("only copy is requested", verb, "copy");
+          copied = report.value.slice(report.selectionStart, report.selectionEnd);
+          return true;
+        };
+      }
+      byId("diagnosticCopy").click();
+      await wait(0);
+      check("copy attempts the exact report", copied, report.value);
+      check("copy confirmation", byId("diagnosticNote").textContent, "Report copied.");
+
+      retry.click();
+      for (var k = 0; k < 40 && byId("printerForm").hidden; k += 1) await wait(150);
+      check("the displayed action reopens printer setup", byId("printerForm").hidden, false);
+      check("printer host preserved", byId("printerHost").value, "192.168.1.50");
+      check("printer key still concealed", byId("printerApiKey").type, "password");
+      check("old report cleared on retry", report.value, "");
+    },
     "diagnostic-report-retry": async function () {
       var card = byId("diagnostic");
       var report = byId("diagnosticReport");

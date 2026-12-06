@@ -626,7 +626,8 @@
     busy("wifiSubmit", false, "Check this Wi-Fi", "Checking…");
     show(byId("wifiForm"), true);
     show(byId("printerForm"), false);
-    setText("lead", incompleteResponse === true ? "Your Wi-Fi worked." : wifiLead);
+    var wifiWorked = reason === "printer-check-timed-out" || incompleteResponse === true;
+    setText("lead", wifiWorked ? "Your Wi-Fi worked." : wifiLead);
 
     if (reason !== "device-restarted") {
       recoveringSetup = true;
@@ -749,6 +750,9 @@
   }
 
   function failureCopy(reason, incompleteResponse) {
+    if (reason === "printer-check-timed-out") {
+      return ["Printer check timed out", "Check this Wi-Fi"];
+    }
     if (reason === "printer-unreachable") {
       return ["Couldn’t reach the printer",
         "Check the printer’s power. Check this Wi-Fi again, then verify the printer address and port."];

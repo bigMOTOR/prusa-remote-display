@@ -162,7 +162,11 @@ std::string status_body(const ServerSnapshot& snapshot, const Surface arrival,
     // and a recoverable failure. Not one submitted byte, and no stored secret.
     append_json_string(body, FieldName{"setupState"}, log_label(snapshot.setup_state));
     body += ',';
-    append_json_string(body, FieldName{"setupReason"}, snapshot.setup_reason.view());
+    const auto setup_reason = snapshot.setup_state == SetupState::Failed &&
+                                      printer_check_deadline(snapshot.validation_failure)
+                                  ? std::string_view{"printer-check-timed-out"}
+                                  : snapshot.setup_reason.view();
+    append_json_string(body, FieldName{"setupReason"}, setup_reason);
     body += ',';
     append_json_string(body, FieldName{"updateVersion"}, snapshot.update_version.view());
     body += ',';
