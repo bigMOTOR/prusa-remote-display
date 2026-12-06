@@ -254,10 +254,73 @@
     "printer-unusable-response": async function () {
       await printerFailure("That Wi-Fi worked, but the printer response could not be used. Check the PrusaLink address and printer firmware. Check this Wi-Fi again before retrying.");
     },
+    "printer-check-timed-out": async function () {
+      checkTruthy("reached printer step", await reachPrinterStep());
+      type("printerHost", "192.168.1.50");
+      type("printerApiKey", "PLACEHOLDERKEY123");
+      submit("printerForm");
+      for (var i = 0; i < 40 && byId("wifiForm").hidden; i += 1) await wait(150);
+      var retry = byId("wifiSubmit");
+      var title = byId("setupFeedbackReason");
+      var action = byId("setupFeedbackAction");
+      var lead = byId("lead");
+      check("exact LCD heading on the phone", title.textContent, "Printer check timed out");
+      check("one exact recovery instruction", action.textContent, "Check this Wi-Fi");
+      check("truthful Wi-Fi subtitle", lead.textContent, "Your Wi-Fi worked.");
+      checkTruthy("heading, action and subtitle visible", [title, action, lead].every(function (el) {
+        return el.getClientRects().length > 0 && css(el.id, "visibility") === "visible";
+      }));
+      check("matching recovery button", retry.textContent, "Check this Wi-Fi");
+      checkTruthy("recovery button visible and enabled", retry.getClientRects().length && !retry.disabled);
+      check("only Wi-Fi is primary", css("wifiSubmit", "backgroundColor"), ACCENT);
+      check("printer cannot be submitted until Wi-Fi is rechecked", byId("printerSubmit").getClientRects().length, 0);
+      check("network preserved", byId("wifiSsid").value, "ProbeNet");
+      check("password preserved", byId("wifiPassword").value === "placeholder123", true);
+      checkTruthy("phone has no horizontal overflow", D.documentElement.scrollWidth <= W.innerWidth);
+
+      var open = byId("diagnosticOpen");
+      var report = byId("diagnosticReport");
+      checkTruthy("optional report follows recovery button", bounds("wifiSubmit").bottom <= bounds("diagnosticOpen").top);
+      checkTruthy("optional report is visible and collapsed", open.getClientRects().length && report.hidden);
+      open.click();
+      for (var j = 0; j < 40 && report.hidden; j += 1) await wait(20);
+      checkTruthy("report opens and remains read-only", !report.hidden && report.readOnly);
+      check("exact safe deadline report", report.value,
+        "Prusa Remote Display setup diagnostic\nFirmware: 1.2.0\nStage: Printer check\n" +
+        "Summary: The printer check did not finish before the display's time limit.");
+      var copied = "";
+      if (W.isSecureContext) {
+        Object.defineProperty(W.navigator, "clipboard", { value: {
+          writeText: function (text) {
+            copied = text;
+            return W.Promise.resolve();
+          },
+        } });
+      } else {
+        D.execCommand = function (verb) {
+          check("legacy copy acts on the report", D.activeElement, report);
+          check("only copy is requested", verb, "copy");
+          copied = report.value.slice(report.selectionStart, report.selectionEnd);
+          return true;
+        };
+      }
+      byId("diagnosticCopy").click();
+      await wait(0);
+      check("copy attempts the exact report", copied, report.value);
+      check("copy confirmation", byId("diagnosticNote").textContent, "Report copied.");
+
+      retry.click();
+      for (var k = 0; k < 40 && byId("printerForm").hidden; k += 1) await wait(150);
+      check("the displayed action reopens printer setup", byId("printerForm").hidden, false);
+      check("printer host preserved", byId("printerHost").value, "192.168.1.50");
+      check("printer key still concealed", byId("printerApiKey").type, "password");
+      check("old report cleared on retry", report.value, "");
+    },
     "diagnostic-report-retry": async function () {
       var card = byId("diagnostic");
       var report = byId("diagnosticReport");
       var open = byId("diagnosticOpen");
+      var copy = byId("diagnosticCopy");
       var note = byId("diagnosticNote");
       var feedback = byId("setupFeedback");
       var action = byId("setupFeedbackAction");
@@ -283,6 +346,7 @@
         check("contents remain hidden before opening", report.hidden, true);
         check("contents remain empty before opening", report.value, "");
         check("note remains hidden before opening", note.hidden, true);
+        check("copy remains hidden before opening", copy.hidden, true);
       }
 
       function checkAppearance(label, element) {
@@ -296,6 +360,9 @@
         check("manual report visible", report.hidden, false);
         checkAppearance("report opening", panel);
         check("report is read-only", report.readOnly, true);
+        check("copy action is visible", copy.hidden, false);
+        check("copy action label", copy.textContent, "Copy report");
+        check("copy has a phone-sized tap target", copy.getBoundingClientRect().height >= 44, true);
         check("disclosure is expanded", open.getAttribute("aria-expanded"), "true");
         check("collapse label", open.textContent, "Hide diagnostic report");
         check("manual selection instruction", note.textContent, "Select the text if you need to share it.");
@@ -323,10 +390,70 @@
       checkTruthy("body failure report keeps the cause and the supported next step",
                   report.value.includes("Response body: The connection failed while reading it.\n" +
                     "Next step: Recheck Wi-Fi in the setup page, then retry the printer check."));
+
+      var copied = [];
+      var allowed = true;
+      var lateCopy = null;
+      var secure = W.isSecureContext;
+      check("narrow phone viewport uses non-secure HTTP like the setup AP", secure, W.innerWidth !== 320);
+      if (secure) {
+        Object.defineProperty(W.navigator, "clipboard", {
+          value: { writeText: function (text) {
+            if (!allowed) return W.Promise.reject(new Error("clipboard blocked"));
+            copied.push(text);
+            return new W.Promise(function (resolve) { lateCopy = resolve; });
+          } },
+        });
+      } else {
+        check("async clipboard is unavailable on setup HTTP", W.navigator.clipboard, undefined);
+        D.execCommand = function (verb) {
+          check("only copy is requested", verb, "copy");
+          check("legacy copy acts on the report", D.activeElement, report);
+          if (allowed) copied.push(report.value.slice(report.selectionStart, report.selectionEnd));
+          return allowed;
+        };
+      }
+      report.setSelectionRange(0, 0);
+      copy.click();
+      if (secure) {
+        check("no premature confirmation", note.textContent, "");
+        copy.click();
+        check("only one pending write", copied.length, 1);
+        lateCopy();
+        await wait(0);
+      }
+      check("only the complete report is copied", copied.length, 1);
+      check("copy payload is the exact safe report", copied[0], report.value);
+      check("successful copy confirmation", note.textContent, "Report copied.");
+
+      allowed = false;
+      copy.click();
+      await wait(0);
+      check("blocked clipboard gives manual instructions", note.textContent,
+            "Could not copy automatically. Select the report text and choose Copy.");
+      check("blocked clipboard leaves the report visible", report.hidden, false);
+      if (!secure) {
+        check("manual fallback selects the entire report on HTTP", report.selectionEnd - report.selectionStart,
+              report.value.length);
+      }
+      report.select();
+      check("manual selection still works after failure", report.selectionEnd - report.selectionStart,
+            report.value.length);
+
+      if (secure) {
+        allowed = true;
+        copy.click();
+      }
       open.click();
+      if (secure) {
+        lateCopy();
+        await wait(0);
+      }
       check("manual collapse immediately hides report", panel.hidden, true);
       check("manual collapse clears selected report", report.value, "");
       check("manual collapse restores disclosure state", open.getAttribute("aria-expanded"), "false");
+      check("manual collapse hides copy", copy.hidden, true);
+      check("a late confirmation cannot repopulate the closed panel", note.textContent, "");
       await showReport("Stage: PrusaLink status check", "HTTP status: 200");
 
       submit("wifiForm");

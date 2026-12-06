@@ -5,9 +5,12 @@
 
 #include <gtest/gtest.h>
 
+#include "app_model/presentation.hpp"
+#include "app_model/reducer.hpp"
 #include "printer_session.hpp"
 #include "provisioning_flow.hpp"
 #include "support/fake_key_value.hpp"
+#include "text/text.hpp"
 
 // Validation transaction identity and report ingress — the two defects that survived the previous
 // repair pass, and the reason they survived it.
@@ -177,15 +180,31 @@ TEST(ValidationIdentityTests, ADisarmedValidationAcceptsNothingAndNeverExpires) 
     EXPECT_EQ(classify(none.session, report_of(Purpose::Validate, 12, Transaction{5, 1}), false),
               Ingress::NoSession);
 
-    EXPECT_FALSE(expired(none, 0));
-    EXPECT_FALSE(expired(none, 999999999));
+    EXPECT_FALSE(deadline_failure(none, 0));
+    EXPECT_FALSE(deadline_failure(none, 999999999));
+}
 
-    // POSITIVE CONTROL: an armed deadline does expire, and exactly at its instant.
+TEST(ValidationIdentityTests, TheOuterDeadlineGivesATruthfulPhoneActionWithoutAnHttpStage) {
     Validation running;
     running.deadline_us = 1000;
-    EXPECT_FALSE(expired(running, 999));
-    EXPECT_TRUE(expired(running, 1000));
-    EXPECT_TRUE(expired(running, 1001));
+    EXPECT_FALSE(deadline_failure(running, 999));
+    const auto failure = deadline_failure(running, 1000);
+    ASSERT_TRUE(failure);
+    EXPECT_EQ(deadline_failure(running, 1001), failure);
+    EXPECT_EQ(failure->stage, app_model::PrinterValidationStage::None);
+    EXPECT_EQ(failure->reason, app_model::PrinterValidationReason::Timeout);
+    EXPECT_FALSE(failure->has_http_status());
+
+    const auto checking =
+        app_model::reduce({}, app_model::Event::provisioning_phase(
+                                  {}, app_model::ProvisioningPhase::ValidatingConfiguration));
+    const auto failed =
+        app_model::reduce(checking, app_model::Event::provisioning_phase(
+                                        {}, app_model::ProvisioningPhase::SetupFailed, *failure));
+    const auto title = ui::text::setup_failed_title(app_model::project(failed).setup_failure);
+    EXPECT_EQ(ui::text::lookup(title), "Printer check timed out");
+    EXPECT_EQ(ui::text::lookup(ui::text::setup_failed_action(title)),
+              "Tap \"Check this Wi-Fi\" on your phone.");
 }
 
 // --- Report ingress --------------------------------------------------------

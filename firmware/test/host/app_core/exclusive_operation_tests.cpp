@@ -475,8 +475,8 @@ TEST(ResetBarrierTests, THE_BARRIERS_RESULTING_STATE_FORGETS_THE_STAGED_PAIR_AND
     EXPECT_EQ(forgotten.staged.secret_generation, secrets::kNoGeneration);
     EXPECT_EQ(forgotten.deadline_us, 0);
 
-    EXPECT_FALSE(printer_session::expired(forgotten, 0));
-    EXPECT_FALSE(printer_session::expired(forgotten, 999999999));
+    EXPECT_FALSE(printer_session::deadline_failure(forgotten, 0));
+    EXPECT_FALSE(printer_session::deadline_failure(forgotten, 999999999));
 
     // A staged pair that is forgotten cannot produce a transaction identity, so nothing can be armed
     // from it again.

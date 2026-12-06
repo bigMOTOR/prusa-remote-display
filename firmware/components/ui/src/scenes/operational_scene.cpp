@@ -590,6 +590,13 @@ void OperationalScene::apply(const app_model::Presentation& presentation,
 
     // WHAT THIS STATE SHOWS is resolved once, purely, and host-tested. The scene applies it.
     const OperationalContent content = resolve(presentation);
+    const bool completed = content.form == kEnergyCompleted;
+    if (completed && content_.form != kEnergyCompleted) {
+        motion_.retire_pause_glyph();
+    }
+    if (!completed || (content_.form != kEnergyPrinting && content_.form != kEnergyCompleted)) {
+        retain_printing_sweep_ = false;
+    }
     content_ = content;
     printer_condition_ =
         (presentation.subject_condition == app_model::SubjectCondition::Error ||
@@ -681,13 +688,14 @@ void OperationalScene::apply(const app_model::Presentation& presentation,
                 lv_obj_add_flag(percent_unit_, LV_OBJ_FLAG_HIDDEN);
             }
         } else {
-            // The resting states carry no progress. Both halves of the pair are hidden — not
-            // blanked — so nothing occupies the row they would have used.
+            // The resting states and Completed hide both halves of the numeric row.
             lv_obj_add_flag(percent_value_, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(percent_unit_, LV_OBJ_FLAG_HIDDEN);
         }
 
-        ring_.set_progress(presentation.progress);
+        if (!completed || !retain_printing_sweep_) {
+            ring_.set_progress(presentation.progress);
+        }
     }
 
     if (delta.content || delta.printer_name || delta.stale) {
@@ -867,9 +875,14 @@ void OperationalScene::paint_motion() {
     lv_obj_set_style_opa(root_, static_cast<lv_opa_t>(std::lround(pose[P::AppearanceAlpha])),
                          LV_PART_MAIN);
     const auto energy = static_cast<Energy>(std::lround(pose[P::EnergyField]));
+    const auto cycle_alpha = static_cast<std::uint8_t>(std::lround(pose[P::CycleTreatmentAlpha]));
+    const bool completed = content_.form == kEnergyCompleted;
+    const bool retiring_sweep = completed && retain_printing_sweep_ && cycle_alpha > 0U;
     ring_.set_form(content_.form.has_value() ? std::optional<Energy>{energy} : std::nullopt,
-                   content_.show_progress, static_cast<std::int32_t>(std::lround(pose[P::OffsetY])),
-                   static_cast<std::uint8_t>(std::lround(pose[P::CycleTreatmentAlpha])));
+                   content_.show_progress || retiring_sweep,
+                   static_cast<std::int32_t>(std::lround(pose[P::OffsetY])), cycle_alpha);
+    retain_printing_sweep_ = retiring_sweep || (content_.form == kEnergyPrinting &&
+                                                !printer_condition_ && ring_.has_known_sweep());
     OperationalContent painted = content_;
     painted.form = energy;
     apply_luminance(painted);
@@ -1140,6 +1153,7 @@ void OperationalScene::set_visible(const bool visible) {
         lv_obj_remove_flag(root_, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(root_, LV_OBJ_FLAG_HIDDEN);
+        retain_printing_sweep_ = false;
         stale_motion_ = OperationalMotion{};
         stale_motion_.target(OperationalPose{});
         stale_observed_at_.reset();

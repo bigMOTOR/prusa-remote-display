@@ -129,6 +129,22 @@ h2 {
   outline-offset: 1px;
 }
 
+#diagnosticCopy {
+  width: auto;
+  min-height: 44px;
+  margin-bottom: 6px;
+  padding: 8px 12px;
+  background: transparent;
+  border: 1px solid var(--tertiary);
+  color: var(--primary);
+  font-size: 14px;
+}
+
+#diagnosticCopy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 #diagnosticNote {
   margin: 0 0 6px;
   color: var(--secondary);

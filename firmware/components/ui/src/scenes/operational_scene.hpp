@@ -63,9 +63,11 @@ class OperationalScene {
     // Called by the real controller loop after panel visibility is known.
     [[nodiscard]] bool step(bool panel_visible, std::uint32_t now);
     void resume_from_form(FormPosition form, ResumeLayout layout = ResumeLayout::Neutral) {
+        retain_printing_sweep_ = false;
         motion_.resume_from_form(form, layout);
     }
     void resume_from_blank() {
+        retain_printing_sweep_ = false;
         blank_entry_ = true;
     }
     // Renderer-local continuity seam. Never used for policy or read-back diagnostics.
@@ -100,6 +102,9 @@ class OperationalScene {
     lv_obj_t* pause_bars_[2]{};
     OperationalMotion motion_{};
     OperationalContent content_{};
+    // The ring owns the last visible Printing sweep. Completed can retire it on the same
+    // form clock without taking a new percentage from the completion report.
+    bool retain_printing_sweep_{false};
     bool unknown_progress_{false};
     bool blank_entry_{false};
     bool printer_condition_{false};

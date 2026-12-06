@@ -66,6 +66,11 @@ class ProgressRing {
     // a state was displayed, with the numeral beside it reading correctly.
     void set_progress(const app_model::ProgressValue& progress);
 
+    // A visible source for an outgoing sweep, never a progress value inferred from shape.
+    [[nodiscard]] bool has_known_sweep() const {
+        return draws_record_ && record_.known && record_.percent > 0;
+    }
+
     [[nodiscard]] bool built() const {
         return arc_ != nullptr;
     }

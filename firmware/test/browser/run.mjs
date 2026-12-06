@@ -110,6 +110,23 @@ const SCENARIOS = [
     expectPosts: 3,
   },
   {
+    name: "printer-check-timed-out",
+    widths: [320, 393],
+    statuses: ["editing"],
+    setup: { wifi: accepted("wifi"), printer: accepted("printer") },
+    after: {
+      wifi: ["validating", "wifi-validated"],
+      printer: ["validating", {
+        setupState: "failed", setupReason: "printer-check-timed-out", diagnosticReportId: "1",
+      }],
+    },
+    reports: {
+      "1": "Prusa Remote Display setup diagnostic\nFirmware: 1.2.0\nStage: Printer check\nSummary: The printer check did not finish before the display's time limit.",
+    },
+    expectPosts: 3,
+    expectReportIds: ["1"],
+  },
+  {
     name: "diagnostic-report-retry",
     widths: [320, 393],
     statuses: ["editing"],
@@ -807,7 +824,15 @@ async function main() {
   for (const scenario of cases) {
     arm(scenario);
     const profile = await mkdtemp(join(tmpdir(), "prd-chrome-"));
-    const chrome = spawnChrome(`http://127.0.0.1:${PORT}/`, profile);
+    // Loopback HTTP is a secure context. The narrow diagnostic viewport instead uses a
+    // non-loopback origin mapped to this same server to exercise the actual AP restriction.
+    const setupHttp = scenario.width === 320 &&
+      ["diagnostic-report-retry", "printer-check-timed-out"].includes(scenario.name);
+    const host = setupHttp ? "prd-setup.test" : "127.0.0.1";
+    const chrome = spawnChrome(`http://${host}:${PORT}/`, profile, setupHttp ? [
+      "--host-resolver-rules=MAP prd-setup.test 127.0.0.1",
+      "--no-proxy-server",
+    ] : []);
     const result = await awaitResult(25000);
     chrome.kill("SIGKILL");
     await discard(profile);

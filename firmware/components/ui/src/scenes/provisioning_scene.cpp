@@ -485,7 +485,7 @@ void ProvisioningScene::place_recovery_copy(const std::int32_t qr_y, const std::
         lv_obj_set_width(title_, width);
     }
     if (lv_obj_get_style_text_font(title_, LV_PART_MAIN) != fonts::for_role(role)) {
-        theme::apply_text_style(title_, role, theme::Colour::Primary);
+        theme::apply_text_style(title_, role, setup_title_colour_);
     }
     if (!checking && progress > 0 && progress < kRecoveryProgressEnd) {
         recovery_title_motion_.update(title_, static_cast<float>(progress) / kRecoveryProgressEnd,
@@ -896,6 +896,12 @@ void ProvisioningScene::apply(const app_model::Presentation& presentation,
 
     const bool failed = phase == app_model::ProvisioningPhase::SetupFailed;
     const bool checking = phase == app_model::ProvisioningPhase::ValidatingConfiguration;
+    using app_model::PrinterValidationReason;
+    const auto failure_reason = presentation.setup_failure.reason;
+    setup_title_colour_ = failed && failure_reason != PrinterValidationReason::None &&
+                                  failure_reason != PrinterValidationReason::Cancelled
+                              ? theme::Colour::Error
+                              : theme::Colour::Primary;
     const bool checking_entering =
         checking && (!phase_seen_ || phase != phase_ || returning_from_statement);
     const bool offering_network =
@@ -974,6 +980,11 @@ void ProvisioningScene::apply(const app_model::Presentation& presentation,
 
     if (title_changed) {
         set_label(title_, title_text);
+    }
+    // On a retry the font can already match. Apply the current phase's ink independently.
+    const auto title_ink = theme::colour(setup_title_colour_);
+    if (!lv_color_eq(lv_obj_get_style_text_color(title_, LV_PART_MAIN), title_ink)) {
+        lv_obj_set_style_text_color(title_, title_ink, LV_PART_MAIN);
     }
     if (failed) {
         const auto action = text::lookup(text::setup_failed_action(title));

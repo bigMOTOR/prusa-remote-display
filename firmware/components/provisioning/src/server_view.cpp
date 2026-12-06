@@ -12,6 +12,11 @@ using app_model::PrinterValidationFailure;
 using app_model::PrinterValidationReason;
 using app_model::PrinterValidationStage;
 
+[[nodiscard]] bool printer_check_deadline(const PrinterValidationFailure& failure) {
+    return failure.stage == PrinterValidationStage::None &&
+           failure.reason == PrinterValidationReason::Timeout && failure.http_status == 0;
+}
+
 [[nodiscard]] std::string_view diagnostic_stage(const PrinterValidationFailure& failure) {
     if (failure.reason == PrinterValidationReason::None ||
         failure.reason == PrinterValidationReason::Cancelled) {
@@ -20,7 +25,7 @@ using app_model::PrinterValidationStage;
 
     switch (failure.stage) {
     case PrinterValidationStage::None:
-        return {};
+        return printer_check_deadline(failure) ? "Printer check" : std::string_view{};
     case PrinterValidationStage::AddressCheck:
         return "Printer address check";
     case PrinterValidationStage::RequestPreparation:
@@ -46,6 +51,9 @@ using app_model::PrinterValidationStage;
     case PrinterValidationReason::Unreachable:
         return "Could not connect to PrusaLink.";
     case PrinterValidationReason::Timeout:
+        if (printer_check_deadline(failure)) {
+            return "The printer check did not finish before the display's time limit.";
+        }
         return failure.has_http_status() ? "The request timed out while reading the response."
                                          : "No HTTP response arrived before the request timed out.";
     case PrinterValidationReason::TransportFailed:
@@ -154,7 +162,11 @@ std::string status_body(const ServerSnapshot& snapshot, const Surface arrival,
     // and a recoverable failure. Not one submitted byte, and no stored secret.
     append_json_string(body, FieldName{"setupState"}, log_label(snapshot.setup_state));
     body += ',';
-    append_json_string(body, FieldName{"setupReason"}, snapshot.setup_reason.view());
+    const auto setup_reason = snapshot.setup_state == SetupState::Failed &&
+                                      printer_check_deadline(snapshot.validation_failure)
+                                  ? std::string_view{"printer-check-timed-out"}
+                                  : snapshot.setup_reason.view();
+    append_json_string(body, FieldName{"setupReason"}, setup_reason);
     body += ',';
     append_json_string(body, FieldName{"updateVersion"}, snapshot.update_version.view());
     body += ',';

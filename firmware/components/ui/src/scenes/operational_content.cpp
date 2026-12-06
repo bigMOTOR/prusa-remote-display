@@ -107,26 +107,9 @@ OperationalContent resolve(const app_model::Presentation& presentation) {
         break;
 
     case app_model::SubjectState::Completed:
-        // §9 Print Completed: identical to Printing, the ring at completed progress, and the
-        // acknowledgement in `color.success`.
-        //
-        // §9 also says the acknowledgement "is temporary" and the interface "shall settle
-        // toward the Ready presentation". The settling is a transition with a duration, and
-        // no accepted source gives one — so what is built is the acknowledgement itself, and
-        // the settle is left to the phase that defines its timing. The state is residual in
-        // the model either way, so nothing is lost by drawing it statically.
-        // OUTCOME FIRST. The acknowledgement takes the top row and the record follows it. §9
-        // makes the acknowledgement what this state exists to say, and §5.2 gives it the only
-        // chromatic text in the family; leading with the record put the job's historical figure
-        // above the outcome, so a reader met "100 %" and had to look below it to learn what had
-        // happened.
-        //
-        // THE RECORD IS NOT REMOVED, ONLY MOVED. §9 keeps Completed's components identical to
-        // Printing, and §3.2 requires the record to survive as the numeric value wherever the
-        // form cannot host it — which at Completed's energy it cannot, because the shape is
-        // open. Nothing is hidden and nothing is resized; the two rows exchange places.
-        content.show_progress = presentation.progress.known;
-        content.record_row = presentation.job_record_supplied;
+        // The owner's 2026-12-05 ruling gives Completed its own composition: the green
+        // acknowledgement and open arc carry the outcome with no numeric row. The shared
+        // projection still carries the printer's record independently of this screen.
         content.arrangement = Arrangement::Outcome;
         content.title = TitleSource::Catalogue;
         content.title_id = text::TextId::StateCompleted;
@@ -159,7 +142,7 @@ OperationalContent resolve(const app_model::Presentation& presentation) {
     // A COMPOSITION WITH NO RECORD CANNOT LEAD WITH ONE, and cannot follow one either. Ready and
     // Preparing carry none by definition; a state whose record the machine never supplied is in
     // the same position and gets the same two-line stack. Derived here rather than repeated in
-    // three cases, so the rule has one place and cannot be half-applied — Completed included.
+    // active and resting cases. Completed keeps its dedicated acknowledgement arrangement.
     //
     // IT READS `record_row`, NOT `show_progress`, AND THE DIFFERENCE IS THE WHOLE OF PHASE G.5.
     // The two were the same fact while "no record" had one cause: the machine never sent one.
@@ -172,7 +155,7 @@ OperationalContent resolve(const app_model::Presentation& presentation) {
     // to 26 and its third line from 72 to 46 — the layout following confidence, which §10
     // forbids outright and the Phase G invariant forbids again. The empty row that remains is
     // the accepted state of affairs; whether it should close up is §6's question, deferred.
-    if (!content.record_row) {
+    if (!content.record_row && content.arrangement != Arrangement::Outcome) {
         content.arrangement = Arrangement::Resting;
     }
 
