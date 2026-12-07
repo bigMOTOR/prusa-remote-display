@@ -73,6 +73,8 @@ button for two seconds and release to open settings.
   [open an issue](https://github.com/bigMOTOR/prusa-remote-display/issues/new/choose).
 - **2.4 GHz Wi-Fi** that lets the display reach the printer on your local network.
 - A computer running **Chrome or Edge** for the initial USB installation.
+- A **USB data cable** for installation and a **regulated 5 V USB power supply**
+  for everyday use.
 
 Normal monitoring stays on your local network. When online, the display also
 checks GitHub roughly once a day for firmware updates; it installs nothing
