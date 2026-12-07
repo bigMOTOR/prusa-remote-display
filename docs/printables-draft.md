@@ -47,9 +47,15 @@ which remains untested and unsupported.
 
 You also need access to a 3D printer, fine pliers, 1.5 mm and 2 mm Allen keys, a
 computer for installation and 2.4 GHz Wi-Fi that lets the display reach the
-printer. Tested printer scope is **Prusa CORE One with local PrusaLink access**;
-MK4S and MINI compatibility has not been established. No soldering, threaded
-inserts or glue are required for the case assembly.
+printer.
+
+The display needs a printer with local PrusaLink access. It was tested on the
+**Prusa CORE One**. The **MK4S** and **MINI** should also work because they
+provide the local PrusaLink API the display uses, though they haven’t been
+tested with this display yet. If the display doesn’t work on your printer,
+[open an issue](https://github.com/bigMOTOR/prusa-remote-display/issues/new/choose).
+
+No soldering, threaded inserts or glue are required for the case assembly.
 
 The main purchase is just the Waveshare board, at about US$20–26.
 If you buy the other materials new too (filament, a cable, a USB charger and screws), budget about US$40–50 in total for one build, before shipping and tax.

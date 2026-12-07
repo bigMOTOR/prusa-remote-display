@@ -66,8 +66,11 @@ button for two seconds and release to open settings.
   The touch version has not been tested with this firmware or enclosure, so
   compatibility has not been established. Only the non-touch board is currently
   supported.
-- A **Prusa CORE One** with local PrusaLink access. MK4S and MINI compatibility
-  has not been established.
+- A printer with local PrusaLink access. Tested on the **Prusa CORE One**.
+  The **MK4S** and **MINI** should also work because they provide the local
+  PrusaLink API this display uses, though they haven’t been tested with this
+  display yet. If the display doesn’t work on your printer,
+  [open an issue](https://github.com/bigMOTOR/prusa-remote-display/issues/new/choose).
 - **2.4 GHz Wi-Fi** that lets the display reach the printer on your local network.
 - A computer running **Chrome or Edge** for the initial USB installation.
 
