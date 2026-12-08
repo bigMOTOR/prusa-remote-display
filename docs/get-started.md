@@ -15,8 +15,7 @@ and choose **Without Touch Function**. The board model is
 exact model and option before ordering. The non-touch board is the tested
 configuration. The touch version has not been tested with this firmware or
 enclosure, so compatibility has not been established. Only the non-touch board
-is currently supported. Printer testing covers
-the **Prusa CORE One** with local PrusaLink access; MK4S and MINI have not been tested.
+is currently supported.
 
 **Reference board marking.** Our tested unit was ordered as the non-touch option,
 SKU 30223 / ESP32-S3-LCD-2.8. Its PCB is marked ESP32-S3-Touch-LCD-2.8, and
@@ -33,6 +32,12 @@ ESP32-S3-Touch-LCD-2.8; the small socket beside the display cable is empty.*
 
 You will need a USB data cable for installation, USB power for everyday use and
 a 2.4 GHz Wi-Fi network that lets the display reach your printer.
+
+Your printer needs local PrusaLink access. The display was tested on the
+**Prusa CORE One**. The **MK4S** and **MINI** provide the local PrusaLink API
+the display uses and should also work, though they haven’t been tested with
+this display yet. If the display doesn’t work on your printer,
+[open an issue](https://github.com/bigMOTOR/prusa-remote-display/issues/new/choose).
 
 The [case guide](../enclosure/README.md) lists the four printed groups and
 links the model files. Fasteners are four M2.5×6 ISO 7380-1 screws for the board,
