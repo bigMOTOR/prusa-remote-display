@@ -50,9 +50,9 @@ computer for installation and 2.4 GHz Wi-Fi that lets the display reach the
 printer.
 
 The display needs a printer with local PrusaLink access. It was tested on the
-**Prusa CORE One**. The **MK4S** and **MINI** should also work because they
-provide the local PrusaLink API the display uses, though they haven’t been
-tested with this display yet. If the display doesn’t work on your printer,
+**Prusa CORE One+ (Gen 2)**. The **MK4S** and **MINI** should also work because
+they provide the local PrusaLink API the display uses, though they haven’t
+been tested with this display yet. If the display doesn’t work on your printer,
 [open an issue](https://github.com/bigMOTOR/prusa-remote-display/issues/new/choose).
 
 No soldering, threaded inserts or glue are required for the case assembly.
@@ -136,10 +136,11 @@ it writes to the display, not the printer. Keep USB connected until it finishes.
 Then follow the display's setup screen: join **PRD-Setup-…** using the password
 shown on the display, open its local setup address (normally
 **http://192.168.4.1**), check your home Wi-Fi and enter the printer's IPv4
-address, PrusaLink port and API key. On CORE One, the PrusaLink **Password** is
-the credential for the setup page's **API key** field; it is not your Prusa
-account password. Collect these details while still on home Wi-Fi. After saving,
-return to your home network and compare the display with the printer.
+address, PrusaLink port and API key. On the Prusa CORE One+ (Gen 2), the
+PrusaLink **Password** is the credential for the setup page's **API key**
+field; it is not your Prusa account password. Collect these details while still
+on home Wi-Fi. After saving, return to your home network and compare the display
+with the printer.
 
 For the complete steps, updates, changing settings and recovery, use
 [Build and set up your display](https://github.com/bigMOTOR/prusa-remote-display/blob/main/docs/get-started.md)

@@ -31,8 +31,9 @@ Use a computer running **Chrome or Edge**, a USB data cable and the
 
 Before starting, have your 2.4 GHz Wi-Fi details and local PrusaLink details to
 hand. You will need them after an initial installation. The display was tested
-on the **Prusa CORE One**. The **MK4S** and **MINI** should also work through
-their local PrusaLink API, though they haven’t been tested with this display yet.
+on the **Prusa CORE One+ (Gen 2)**. The **MK4S** and **MINI** should also work
+through their local PrusaLink API, though they haven’t been tested with this
+display yet.
 
 To install:
 

@@ -66,7 +66,7 @@ button for two seconds and release to open settings.
   The touch version has not been tested with this firmware or enclosure, so
   compatibility has not been established. Only the non-touch board is currently
   supported.
-- A printer with local PrusaLink access. Tested on the **Prusa CORE One**.
+- A printer with local PrusaLink access. Tested on the **Prusa CORE One+ (Gen 2)**.
   The **MK4S** and **MINI** should also work because they provide the local
   PrusaLink API this display uses, though they haven’t been tested with this
   display yet. If the display doesn’t work on your printer,

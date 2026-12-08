@@ -34,9 +34,9 @@ You will need a USB data cable for installation, USB power for everyday use and
 a 2.4 GHz Wi-Fi network that lets the display reach your printer.
 
 Your printer needs local PrusaLink access. The display was tested on the
-**Prusa CORE One**. The **MK4S** and **MINI** provide the local PrusaLink API
-the display uses and should also work, though they haven’t been tested with
-this display yet. If the display doesn’t work on your printer,
+**Prusa CORE One+ (Gen 2)**. The **MK4S** and **MINI** provide the local
+PrusaLink API the display uses and should also work, though they haven’t been
+tested with this display yet. If the display doesn’t work on your printer,
 [open an issue](https://github.com/bigMOTOR/prusa-remote-display/issues/new/choose).
 
 The [case guide](../enclosure/README.md) lists the four printed groups and
@@ -111,7 +111,8 @@ current state and that it agrees with the printer itself.
 
 ### Where to find the printer details
 
-On the reference CORE One, open **Settings → Network** on the printer:
+On the reference Prusa CORE One+ (Gen 2), open **Settings → Network** on the
+printer:
 
 - **IPv4 Address** is the address to enter in the setup page. Copy the address
   alone, without `http://` or a trailing slash.
