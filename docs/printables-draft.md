@@ -87,7 +87,7 @@ Before joining the display's setup network, stay on your home Wi-Fi and collect 
 Then follow the display's setup screen:
 
 1. Join **PRD-Setup-…** using the password shown on the display.
-2. Open the local setup address shown on the display, normally [**http://192.168.4.1**](http://192.168.4.1).
+2. Open the local setup address shown on the display, normally **`http://192.168.4.1`**.
 3. Enter your home Wi-Fi details and choose **Check this Wi-Fi**.
 4. Enter the printer's IPv4 address, PrusaLink port and API key, then save.
 5. Return to your home Wi-Fi and compare the status shown on the display with the printer.
