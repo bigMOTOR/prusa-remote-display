@@ -9,10 +9,10 @@ your printer over Wi-Fi.
 
 ## Choose the right parts
 
-Use the [Waveshare ESP32-S3-LCD-2.8 (SKU 30223, non-touch)](https://www.waveshare.com/esp32-s3-touch-lcd-2.8.htm?sku=30223). Only the non-touch version is supported.
+Use the [Waveshare ESP32-S3-LCD-2.8 (SKU 30223, non-touch)](https://www.waveshare.com/esp32-s3-touch-lcd-2.8.htm?sku=30223).
+The store calls SKU 30223 **Without Touch Function**. Only the non-touch version is supported.
 
-Check that your order shows SKU 30223. Ours does, even though the PCB says
-ESP32-S3-Touch-LCD-2.8.
+Our board was ordered as SKU 30223, even though the PCB says ESP32-S3-Touch-LCD-2.8.
 
 ![Reference unit with the QC sticker lifted, showing the PCB marking and empty small socket](media/reference-board-marking.jpg)
 
