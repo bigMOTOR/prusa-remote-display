@@ -18,6 +18,6 @@
 11 bf488cd219955d97
 12 54e11db7cfba681f
 13 5fa55cc1fff5de20
-# September 8 owner-requested Completed body-luminance repair; geometry unchanged.
-14 11ca79db4d4bcc07
-15 950f2b3e90654226
+# December 5 owner-requested Completed without a numeric row; title and arc geometry unchanged.
+14 521379a945cd06a6
+15 29ca24722c2c68af

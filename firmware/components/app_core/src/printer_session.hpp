@@ -4,9 +4,11 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 #include "app_model/device_data.hpp"
+#include "app_model/printer_validation.hpp"
 #include "prusalink/prusalink.hpp"
 
 #include "provisioning_flow.hpp"
@@ -151,9 +153,9 @@ struct Validation {
     std::int64_t deadline_us{0};
 };
 
-// Whether the attempt has run out of time. False when nothing is being timed, so a disarmed
-// Validation can never expire.
-[[nodiscard]] bool expired(const Validation& validation, std::int64_t now_us);
+// The outer deadline proves that the check timed out. It provides no HTTP stage or status.
+[[nodiscard]] std::optional<app_model::PrinterValidationFailure>
+deadline_failure(const Validation& validation, std::int64_t now_us);
 
 // --- Which printer a polling worker was launched against -------------------
 

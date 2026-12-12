@@ -123,6 +123,9 @@ constexpr std::array<Entry, kTextIdCount> kEnglish{{
     {TextId::DemoReturnWaiting, "Waiting for a live update."},
     {TextId::SetupNetworkStartFailed, "Setup Wi-Fi did not start"},
     {TextId::SetupSessionExpired, "Setup session expired"},
+    {TextId::SetupPrusaLinkTimeout, "PrusaLink did not reply"},
+    {TextId::SetupCheckWifiOnPhone, "Tap \"Check this Wi-Fi\" on your phone."},
+    {TextId::SetupCheckTimedOut, "Printer check timed out"},
 }};
 
 // --- Compile-time catalogue integrity --------------------------------------
@@ -207,6 +210,7 @@ std::string_view lookup(const TextId text_id) {
 
 TextId setup_failed_title(const app_model::PrinterValidationFailure failure) {
     using app_model::PrinterValidationReason;
+    using app_model::PrinterValidationStage;
 
     if (failure.reason == PrinterValidationReason::None ||
         failure.reason == PrinterValidationReason::Cancelled) {
@@ -225,6 +229,13 @@ TextId setup_failed_title(const app_model::PrinterValidationFailure failure) {
 
     switch (failure.reason) {
     case PrinterValidationReason::Timeout:
+        if (failure.stage == PrinterValidationStage::None) {
+            return TextId::SetupCheckTimedOut;
+        }
+        if (failure.stage == PrinterValidationStage::VersionProbe ||
+            failure.stage == PrinterValidationStage::Status) {
+            return TextId::SetupPrusaLinkTimeout;
+        }
         return TextId::SetupPrinterSilent;
     case PrinterValidationReason::Unreachable:
         return TextId::SetupPrinterUnreachable;
@@ -259,12 +270,14 @@ TextId setup_failed_action(const TextId title) {
     case TextId::SetupPrinterDenied:
         return TextId::AccessCheckKey;
     case TextId::SetupPrinterIncomplete:
-        return TextId::SetupRetryOnPage;
-    case TextId::SetupPrinterSilent:
+    case TextId::SetupPrusaLinkTimeout:
+    case TextId::SetupCheckTimedOut:
     case TextId::SetupPrinterServerError:
-        return TextId::SetupRetry;
     case TextId::SetupPrinterBadReply:
     case TextId::SetupPrinterNoConnection:
+        return TextId::SetupCheckWifiOnPhone;
+    case TextId::SetupPrinterSilent:
+        return TextId::SetupRetry;
     default:
         return TextId::SetupScan;
     }

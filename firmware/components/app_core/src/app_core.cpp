@@ -3473,7 +3473,9 @@ void printer_ingest() {
         return;
     }
 
-    if (!printer_session::expired(g_printer_validation, esp_timer_get_time())) {
+    const auto failure =
+        printer_session::deadline_failure(g_printer_validation, esp_timer_get_time());
+    if (!failure) {
         return;
     }
 
@@ -3483,7 +3485,7 @@ void printer_ingest() {
                      "printer validation timed out; candidate stays staged and inactive");
 
     settle_transaction(provisioning_flow::Verdict::Failed,
-                       provisioning_flow::Failure::PrinterUnreachable);
+                       provisioning_flow::Failure::PrinterUnreachable, *failure);
 }
 
 // STEP 3 OF THE CYCLE — start a polling worker when there is nothing running and every reason to.

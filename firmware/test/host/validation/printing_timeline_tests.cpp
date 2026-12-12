@@ -533,12 +533,12 @@ TEST(PrintingTimelineTests, ADirectFinishRecordsTheSameResponsesProgressAndIdent
     EXPECT_EQ(completed.id.view(), "4021");
     EXPECT_EQ(completed.id.view(), replay.state().current_job.id.view());
 
-    // And the panel agrees.
+    // The shared presentation retains the record. Completed's LCD hides the numeric row.
     const app_model::Presentation view = app_model::project(replay.state());
     EXPECT_EQ(view.subject, app_model::SubjectState::Completed);
     ASSERT_TRUE(view.progress.known);
     EXPECT_EQ(view.progress.percent, 100U);
-    EXPECT_TRUE(ui::scene::resolve(view).show_progress);
+    EXPECT_FALSE(ui::scene::resolve(view).show_progress);
 }
 
 TEST(PrintingTimelineTests, TheTimelineItselfFinishesDirectlyWithoutAHundredPercentPrintingStep) {

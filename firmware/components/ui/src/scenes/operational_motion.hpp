@@ -103,6 +103,14 @@ enum class ResumeLayout { Neutral, PrintingWithProgress, PrintingWithoutReadings
 
 class OperationalMotion {
   public:
+    void retire_pause_glyph() {
+        // Completed ends the pause cue at the state boundary, including if another
+        // transition interrupts the completion before its geometry has settled.
+        current_.values[OperationalPose::PauseAlpha] = 0.0;
+        from_.values[OperationalPose::PauseAlpha] = 0.0;
+        to_.values[OperationalPose::PauseAlpha] = 0.0;
+    }
+
     void resume_from_form(const FormPosition form,
                           const ResumeLayout layout = ResumeLayout::Neutral) {
         // The post-demo stack has to fit even while the form is still open. A fresh record

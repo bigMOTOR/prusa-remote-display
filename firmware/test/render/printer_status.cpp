@@ -14,6 +14,7 @@
 #include "app_store/store.hpp"
 #include "controller.hpp"
 #include "status_timeline.hpp"
+#include "theme/layout.hpp"
 #include "ui/ui.hpp"
 
 namespace {
@@ -211,6 +212,167 @@ void ordinary(const std::string& directory, const bool printer_status, const boo
 }
 
 #ifndef PRD_STOCK_111
+bool is_accent(const std::uint16_t pixel) {
+    const int red = pixel >> 11;
+    const int green = (pixel >> 5) & 63;
+    const int blue = pixel & 31;
+    return 2 * red > green + 10 && green > 2 * blue + 5;
+}
+
+bool has_label(lv_obj_t* object, const std::string_view text) {
+    if (lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN)) {
+        return false;
+    }
+    if (lv_obj_check_type(object, &lv_label_class) && lv_label_get_text(object) == text) {
+        return true;
+    }
+    for (std::uint32_t index = 0; index < lv_obj_get_child_count(object); ++index) {
+        if (has_label(lv_obj_get_child(object, static_cast<std::int32_t>(index)), text)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void completed_variants(const std::string& directory) {
+    constexpr std::string_view print_81 =
+        R"({"printer":{"state":"PRINTING"},"job":{"id":71,"progress":81}})";
+    constexpr std::string_view print_100 =
+        R"({"printer":{"state":"PRINTING"},"job":{"id":71,"progress":100}})";
+    constexpr std::string_view print_no_percent =
+        R"({"printer":{"state":"PRINTING"},"job":{"id":71}})";
+    constexpr std::string_view finished =
+        R"({"printer":{"state":"FINISHED","temp_nozzle":181,"temp_bed":47}})";
+    constexpr std::string_view finished_partial =
+        R"({"printer":{"state":"FINISHED","temp_nozzle":181,"temp_bed":47},)"
+        R"("job":{"id":71,"progress":81}})";
+    constexpr struct {
+        std::string_view before;
+        std::string_view completed;
+        ProgressValue progress;
+        bool known_job;
+    } variants[] = {
+        {print_81, finished, {true, 81}, true},
+        {print_100, finished, {true, 100}, true},
+        {print_81, kFinish, {true, 100}, true},
+        {print_100, finished_partial, {true, 81}, true},
+        {print_no_percent, finished, {}, true},
+        {R"({"printer":{"state":"PRINTING"}})", finished, {}, false},
+    };
+
+    Pixels first{};
+    for (const auto& variant : variants) {
+        Replay replay;
+        replay.status(variant.before, 1);
+        replay.at(1500);
+        const bool painted_progress = variant.before == print_81 || variant.before == print_100;
+        if (painted_progress) {
+            check(has_label(lv_screen_active(), variant.before == print_81 ? "81" : "100") &&
+                      has_label(lv_screen_active(), "%"),
+                  "Printing still paints the printer's exact progress");
+        }
+        const auto printing_frame = pixels;
+        replay.status(variant.completed, 2);
+        check(has_label(lv_screen_active(), "Completed") && !has_label(lv_screen_active(), "%"),
+              "completion announces the outcome without digits on its first frame");
+        const auto entry_form = ui::controller::operational_form_report();
+        check(entry_form.draws_record == painted_progress,
+              "only a genuinely painted Printing sweep carries into the transition");
+        check(
+            std::equal(
+                printing_frame.begin(), printing_frame.end(), pixels.begin(),
+                [](auto before, auto after) { return is_accent(before) == is_accent(after); }),
+            "the first Completed frame preserves the painted sweep, even when a new 100% arrives");
+        if (painted_progress) {
+            check(std::any_of(pixels.begin(), pixels.end(), is_accent),
+                  "the initial sweep is painted in the framebuffer");
+        }
+        replay.at(2050);
+        const auto middle_form = ui::controller::operational_form_report();
+        check(middle_form.extent < entry_form.extent && !has_label(lv_screen_active(), "%"),
+              "the geometry opens while the numeric row stays hidden");
+        if (painted_progress) {
+            check(middle_form.draws_record && std::any_of(pixels.begin(), pixels.end(), is_accent),
+                  "the opening arc retains visible orange ink as the old sweep retires");
+        }
+        replay.at(3000);
+        const auto& state = replay.store.state();
+        check(state.current_job.present == variant.known_job &&
+                  state.current_job.progress == variant.progress &&
+                  replay.view().progress == variant.progress,
+              "completion preserves the independent job and original progress evidence");
+        check(state.last_completed_job.present == variant.known_job &&
+                  state.last_completed_job.progress == variant.progress,
+              "completion snapshot preserves what was observed, including absence");
+        check(replay.view().subject == SubjectState::Completed &&
+                  has_label(lv_screen_active(), "Completed") && !has_label(lv_screen_active(), "%"),
+              "the settled screen acknowledges Completed without a percentage");
+        check(!ui::controller::operational_form_report().draws_record,
+              "the settled outcome carries only the open form");
+        if (&variant == &variants[0]) {
+            first = pixels;
+            if (directory != "-") {
+                record(directory + "/completed-without-percent.rgb565");
+            }
+        }
+        check(pixels == first, "all six job-progress cases paint the same Completed framebuffer");
+    }
+
+    Replay paused;
+    constexpr std::string_view paused_81 =
+        R"({"printer":{"state":"PAUSED"},"job":{"id":71,"progress":81}})";
+    paused.status(print_81, 1);
+    paused.at(1500);
+    paused.status(paused_81, 2);
+    paused.at(3000);
+    const auto pause_ink = [&] {
+        const auto y = ui::theme::kPauseTop + ui::theme::kPauseBarHeight / 2;
+        const auto x = ui::theme::kPauseLeft + ui::theme::kPauseBarWidth / 2;
+        return pixels[y * kWidth + x] != pixels.front() ||
+               pixels[y * kWidth + x + ui::theme::kPauseBarSpacing] != pixels.front();
+    };
+    check(has_label(lv_screen_active(), "Paused") && pause_ink(), "paused fixture paints its bars");
+    paused.status(finished, 3);
+    const auto paused_extent = ui::controller::operational_form_report().extent;
+    check(has_label(lv_screen_active(), "Completed") && !pause_ink(),
+          "the Completed event retires both stale pause bars immediately");
+    paused.at(3550);
+    check(!pause_ink() && ui::controller::operational_form_report().extent < paused_extent,
+          "the paused form moves toward Completed with no duplicate state glyph");
+    paused.at(4500);
+    check(pixels == first, "Paused reaches the same unchanged Completed endpoint");
+
+    Replay interrupted;
+    interrupted.status(print_81, 1);
+    interrupted.at(1500);
+    interrupted.status(kFinish, 2);
+    interrupted.at(1650);
+    const auto prior_to_poll = pixels;
+    interrupted.status(finished_partial, 3);
+    check(std::equal(prior_to_poll.begin(), prior_to_poll.end(), pixels.begin(),
+                     [](auto before, auto after) { return is_accent(before) == is_accent(after); }),
+          "another FINISHED reading cannot replace the still-retiring sweep");
+    interrupted.status(print_no_percent, 4);
+    check(!ui::controller::operational_form_report().draws_record,
+          "new Printing retires the outgoing sweep in its first frame");
+    interrupted.at(3150);
+    check(!ui::controller::operational_form_report().draws_record &&
+              std::none_of(pixels.begin(), pixels.end(), is_accent),
+          "an interruption by new Printing without progress cannot inherit the outgoing sweep");
+
+    Replay covered;
+    covered.status(print_81, 1);
+    covered.at(1500);
+    covered.status(kFinish, 2);
+    covered.at(1650);
+    covered.dispatch(Event::provisioning_phase(covered.now(), ProvisioningPhase::SetupActive));
+    covered.at(1800);
+    covered.dispatch(Event::provisioning_phase(covered.now(), ProvisioningPhase::Inactive));
+    check(!ui::controller::operational_form_report().draws_record,
+          "returning from a different scene cannot revive the previously retiring sweep");
+    std::puts("PASS six Completed variants preserve records and paint the same outcome");
+}
+
 void status_transitions(const std::string& directory) {
     Replay replay;
     replay.dispatch(Event::display_preferences(replay.now(),
@@ -316,7 +478,7 @@ void status_transitions(const std::string& directory) {
 } // namespace
 
 int main(int argc, char** argv) {
-    check(argc == 3, "printer_status <output-dir> <timer|status|transitions>");
+    check(argc == 3, "printer_status <output-dir> <timer|status|transitions|completed>");
     const std::string mode = argv[2];
     lv_init();
     auto* display = lv_display_create(kWidth, kHeight);
@@ -328,8 +490,11 @@ int main(int argc, char** argv) {
     ui::controller::note_panel_visible(true);
 
 #ifndef PRD_STOCK_111
-    if (mode == "transitions") {
+    if (mode == "completed") {
+        completed_variants(argv[1]);
+    } else if (mode == "transitions") {
         status_transitions(argv[1]);
+        completed_variants(argv[1]);
     } else
 #endif
     {
