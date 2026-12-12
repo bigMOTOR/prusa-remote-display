@@ -30,8 +30,9 @@ Use a computer running **Chrome or Edge**, a USB data cable and the
 [browser installer](https://bigmotor.github.io/prusa-remote-display/).
 
 Before starting, have your 2.4 GHz Wi-Fi details and local PrusaLink details to
-hand. You will need them after an initial installation. The tested printer scope
-is the Prusa CORE One; MK4S and MINI compatibility has not been established.
+hand. You will need them after an initial installation. The display was tested
+on the **Prusa CORE One**. The **MK4S** and **MINI** should also work through
+their local PrusaLink API, though they haven’t been tested with this display yet.
 
 To install:
 

@@ -17,9 +17,9 @@ printer and never sends printer-control commands.
 
 ## Build your display
 
-1. **Get the parts.** Use the [Waveshare ESP32-S3-LCD-2.8](https://www.waveshare.com/product/mcu-tools/development-boards/esp32-s3-touch-lcd-2.8.htm),
-   choosing **Without Touch Function**. You can buy from any seller; the exact
-   **non-touch** board matters. Add a USB data cable, USB power supply and the
+1. **Get the parts.** Use [Waveshare ESP32-S3-LCD-2.8 (SKU 30223, non-touch)](https://www.waveshare.com/esp32-s3-touch-lcd-2.8.htm?sku=30223).
+   Labeled **Without Touch Function**. The page or PCB may say “Touch”.
+   Add a USB data cable, USB power supply and the
    fasteners in the [parts and cost guide](docs/parts-and-cost.md).
 2. **Print and assemble the case.** Follow the [printing](enclosure/printing.md)
    and [assembly](enclosure/assembly.md) guides. The case needs no soldering,
@@ -66,10 +66,15 @@ button for two seconds and release to open settings.
   The touch version has not been tested with this firmware or enclosure, so
   compatibility has not been established. Only the non-touch board is currently
   supported.
-- A **Prusa CORE One** with local PrusaLink access. MK4S and MINI compatibility
-  has not been established.
+- A printer with local PrusaLink access. Tested on the **Prusa CORE One**.
+  The **MK4S** and **MINI** should also work because they provide the local
+  PrusaLink API this display uses, though they haven’t been tested with this
+  display yet. If the display doesn’t work on your printer,
+  [open an issue](https://github.com/bigMOTOR/prusa-remote-display/issues/new/choose).
 - **2.4 GHz Wi-Fi** that lets the display reach the printer on your local network.
 - A computer running **Chrome or Edge** for the initial USB installation.
+- A **USB data cable** for installation and a **regulated 5 V USB power supply**
+  for everyday use.
 
 Normal monitoring stays on your local network. When online, the display also
 checks GitHub roughly once a day for firmware updates; it installs nothing

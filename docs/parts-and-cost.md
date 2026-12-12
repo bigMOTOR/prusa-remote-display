@@ -12,7 +12,7 @@ selling price or a bundled kit quote. It assumes you already have access to a
 
 | Part | Quantity | What to buy | Budget (USD) |
 | --- | ---: | --- | ---: |
-| Display board | 1 | [Waveshare ESP32-S3-LCD-2.8](https://www.waveshare.com/product/mcu-tools/development-boards/esp32-s3-touch-lcd-2.8.htm), **Without Touch Function** | $19.99–25.99 |
+| Display board | 1 | [Waveshare ESP32-S3-LCD-2.8](https://www.waveshare.com/esp32-s3-touch-lcd-2.8.htm?sku=30223), SKU 30223, **Without Touch Function** | $19.99–25.99 |
 | PLA for the four case groups | Up to 200 g budget allowance | PLA and the [printing guide](../enclosure/printing.md) settings | $6.00 |
 | USB data cable | 1 | Data + power; USB-C at the board end, computer-compatible at the other end | $4.95 |
 | USB power supply | 1 | Regulated 5 V USB supply | $5.95 |

@@ -9,22 +9,10 @@ your printer over Wi-Fi.
 
 ## Choose the right parts
 
-Use the official [Waveshare ESP32-S3-LCD-2.8 product page](https://www.waveshare.com/product/mcu-tools/development-boards/esp32-s3-touch-lcd-2.8.htm)
-and choose **Without Touch Function**. The board model is
-**ESP32-S3-LCD-2.8, non-touch**. You can buy it from any seller; check the
-exact model and option before ordering. The non-touch board is the tested
-configuration. The touch version has not been tested with this firmware or
-enclosure, so compatibility has not been established. Only the non-touch board
-is currently supported. Printer testing covers
-the **Prusa CORE One** with local PrusaLink access; MK4S and MINI have not been tested.
+Use the [Waveshare ESP32-S3-LCD-2.8 (SKU 30223, non-touch)](https://www.waveshare.com/esp32-s3-touch-lcd-2.8.htm?sku=30223).
+The store calls SKU 30223 **Without Touch Function**. Only the non-touch version is supported.
 
-**Reference board marking.** Our tested unit was ordered as the non-touch option,
-SKU 30223 / ESP32-S3-LCD-2.8. Its PCB is marked ESP32-S3-Touch-LCD-2.8, and
-the small FPC socket beside the display cable is unconnected. We have not
-independently confirmed the reason for this naming difference or that the two
-versions share identical PCBs. Check the model and option listed on your order.
-This observation does not establish compatibility with the touch version,
-which remains untested and unsupported.
+Our board was ordered as SKU 30223, even though the PCB says ESP32-S3-Touch-LCD-2.8.
 
 ![Reference unit with the QC sticker lifted, showing the PCB marking and empty small socket](media/reference-board-marking.jpg)
 
@@ -33,6 +21,12 @@ ESP32-S3-Touch-LCD-2.8; the small socket beside the display cable is empty.*
 
 You will need a USB data cable for installation, USB power for everyday use and
 a 2.4 GHz Wi-Fi network that lets the display reach your printer.
+
+Your printer needs local PrusaLink access. The display was tested on the
+**Prusa CORE One**. The **MK4S** and **MINI** provide the local PrusaLink API
+the display uses and should also work, though they haven’t been tested with
+this display yet. If the display doesn’t work on your printer,
+[open an issue](https://github.com/bigMOTOR/prusa-remote-display/issues/new/choose).
 
 The [case guide](../enclosure/README.md) lists the four printed groups and
 links the model files. Fasteners are four M2.5×6 ISO 7380-1 screws for the board,
