@@ -18,7 +18,7 @@ printer and never sends printer-control commands.
 ## Build your display
 
 1. **Get the parts.** Use the [Waveshare ESP32-S3-LCD-2.8 (SKU 30223, non-touch)](https://www.waveshare.com/esp32-s3-touch-lcd-2.8.htm?sku=30223).
-   Add a USB data cable, USB power supply and the
+   Check for SKU 30223 at checkout. Add a USB data cable, USB power supply and the
    fasteners in the [parts and cost guide](docs/parts-and-cost.md).
 2. **Print and assemble the case.** Follow the [printing](enclosure/printing.md)
    and [assembly](enclosure/assembly.md) guides. The case needs no soldering,
